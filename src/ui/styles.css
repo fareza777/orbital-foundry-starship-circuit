@@ -1,0 +1,992 @@
+/* ============================================================================
+   ORBITAL FOUNDRY: STARSHIP CIRCUIT — NASA-PUNK AEROSPACE COCKPIT HARDWARE UI
+   Default: Light Mode (Sunlit High-Altitude Engineering Bay)
+   Theme Toggle: Dark Mode (Deep-Space Eclipse Telemetry Console)
+   Zero Generic Boxes — Built directly on Blender-baked 9-slice aluminum/ceramic
+   panels, sapphire meter bezels, gold-pin circuit trays & guarded rocker switches.
+   ============================================================================ */
+
+:root,
+[data-theme="light"] {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --banner-h: 0px;
+
+  --bg-page: #dce7f3;
+  --bg-surface: #edf2f8;
+  --bg-recess: #d6e0ec;
+  --ink-primary: #0f1d31;
+  --ink-secondary: #334a66;
+  --ink-muted: #556c88;
+  --accent-orange: #e85108;
+  --accent-cobalt: #1858b8;
+  --accent-gold: #c98a12;
+  --accent-cyan: #0891b2;
+  --accent-danger: #dc2626;
+  --border-subtle: rgba(15, 29, 49, 0.16);
+  --shadow-hardware: 0 6px 18px rgba(15, 35, 65, 0.16);
+
+  --img-panel: url('/assets/ui/ui_panel_light.png');
+  --img-meter: url('/assets/ui/ui_meter_light.png');
+  --img-slot: url('/assets/ui/ui_slot_light.png');
+  --img-btn-primary: url('/assets/ui/ui_btn_orange.png');
+  --img-btn-secondary: url('/assets/ui/ui_btn_light.png');
+
+  --font-display: 'Segoe UI', 'Roboto', 'Helvetica Neue', system-ui, sans-serif;
+  --font-body: 'Segoe UI', 'Roboto', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', 'Consolas', 'Roboto Mono', ui-monospace, monospace;
+}
+
+[data-theme="dark"] {
+  --bg-page: #0a101d;
+  --bg-surface: #121c2e;
+  --bg-recess: #0b1220;
+  --ink-primary: #f1f5fb;
+  --ink-secondary: #b7c8df;
+  --ink-muted: #7f95b2;
+  --accent-orange: #ff6b26;
+  --accent-cobalt: #4b94ff;
+  --accent-gold: #f5ba36;
+  --accent-cyan: #22d3ee;
+  --accent-danger: #f87171;
+  --border-subtle: rgba(180, 208, 244, 0.18);
+  --shadow-hardware: 0 8px 22px rgba(0, 0, 0, 0.52);
+
+  --img-panel: url('/assets/ui/ui_panel_dark.png');
+  --img-meter: url('/assets/ui/ui_meter_dark.png');
+  --img-slot: url('/assets/ui/ui_slot_dark.png');
+  --img-btn-primary: url('/assets/ui/ui_btn_orange.png');
+  --img-btn-secondary: url('/assets/ui/ui_btn_dark.png');
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-page);
+  color: var(--ink-primary);
+  font-family: var(--font-body);
+  touch-action: manipulation;
+}
+
+#app {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 0%, rgba(56, 130, 224, 0.18), var(--bg-page) 68%);
+}
+
+/* Portrait 9:16–9:20 Aerospace Flight Deck Shell (full-bleed on phones, clean framed viewport on wide screens) */
+.app-shell {
+  position: relative;
+  width: 100%;
+  max-width: 500px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-page);
+  box-shadow: 0 0 42px rgba(8, 20, 40, 0.25);
+}
+
+.screen-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--sat) + 8px) calc(var(--sar) + 10px) calc(var(--sab) + var(--banner-h) + 8px) calc(var(--sal) + 10px);
+  overflow: hidden;
+}
+
+.screen-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+
+/* ============================================================================
+   BLENDER-BAKED 9-SLICE HARDWARE MODULES (ZERO GENERIC BOXES!)
+   ============================================================================ */
+
+.hw-panel {
+  border: 14px solid transparent;
+  border-image-source: var(--img-panel);
+  border-image-slice: 34 fill;
+  border-image-repeat: stretch;
+  padding: 6px 8px;
+  box-shadow: var(--shadow-hardware);
+  color: var(--ink-primary);
+}
+
+.hw-panel.compact {
+  border-width: 11px;
+  padding: 4px 6px;
+}
+
+.hw-kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent-cobalt);
+}
+
+.hw-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-primary);
+}
+
+.justified-copy {
+  text-align: justify;
+  text-justify: inter-word;
+  hyphens: auto;
+  line-height: 1.46;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  margin: 0;
+}
+
+/* Tactile Anodized Aluminum & Guarded Safety-Orange Hardware Buttons */
+.hw-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 4px 12px;
+  border: 10px solid transparent;
+  border-image-source: var(--img-btn-secondary);
+  border-image-slice: 24 fill;
+  border-image-repeat: stretch;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.08s ease, filter 0.12s ease;
+}
+
+.hw-btn.primary {
+  border-image-source: var(--img-btn-primary);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(60, 18, 0, 0.55);
+}
+
+.hw-btn.sm {
+  min-height: 34px;
+  border-width: 8px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.hw-btn:active {
+  transform: scale(0.965);
+  filter: brightness(0.94);
+}
+
+.hw-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Physical Guarded Aviation Rocker Switch (Blender-baked ON / OFF sprites!) */
+.hw-rocker {
+  width: 66px;
+  height: 33px;
+  border: none;
+  padding: 0;
+  background: transparent url('/assets/ui/ui_rocker_off.png') center / contain no-repeat;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.08s ease;
+}
+
+.hw-rocker.is-on {
+  background-image: url('/assets/ui/ui_rocker_on.png');
+}
+
+.hw-rocker:active {
+  transform: scale(0.94);
+}
+
+/* Recessed Sapphire-Glass Multi-Segment Flight-Deck Meter */
+.meter-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.meter-label-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-secondary);
+}
+
+.meter-track {
+  position: relative;
+  height: 18px;
+  padding: 3px 6px;
+  background: var(--img-meter) center / 100% 100% no-repeat;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.14s ease-out;
+  background-size: 10px 100%;
+  position: relative;
+}
+
+.meter-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0 7px,
+    rgba(6, 15, 28, 0.35) 7px 9px
+  );
+}
+
+.meter-fill.hull {
+  background-color: #16a34a;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+}
+
+.meter-fill.hull.low {
+  background-color: #dc2626;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.75);
+}
+
+.meter-fill.shield {
+  background-color: #0284c7;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+}
+
+.meter-fill.heat {
+  background: linear-gradient(90deg, #06b6d4, #f59e0b 65%, #ea580c);
+}
+
+.meter-fill.cyan {
+  background-color: #0ea5e9;
+}
+
+.meter-fill.boss {
+  background: linear-gradient(90deg, #dc2626, #f97316);
+}
+
+/* ============================================================================
+   DUAL SEQUENTIAL SPLASH SCREENS
+   ============================================================================ */
+
+.splash-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0d1f3c;
+  opacity: 1;
+  transition: opacity 0.28s ease;
+}
+
+.splash-screen.splash-fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.splash-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.splash-orbital-overlay {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 480px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: calc(var(--sat) + 34px) 22px calc(var(--sab) + 34px);
+  background: linear-gradient(
+    180deg,
+    rgba(9, 24, 52, 0.62) 0%,
+    rgba(9, 24, 52, 0.04) 36%,
+    rgba(9, 24, 52, 0.04) 68%,
+    rgba(9, 24, 52, 0.74) 100%
+  );
+}
+
+.splash-top-badge {
+  text-align: center;
+}
+
+.splash-kicker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #fde68a;
+  margin-bottom: 6px;
+}
+
+.splash-main-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #ffffff;
+  text-shadow: 0 3px 16px rgba(4, 14, 34, 0.72);
+}
+
+.splash-sub-title {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  color: #bae6fd;
+}
+
+.splash-bar-frame {
+  height: 12px;
+  border-radius: 3px;
+  background: rgba(8, 18, 36, 0.75);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  padding: 2px;
+  overflow: hidden;
+}
+
+.splash-bar-fill {
+  height: 100%;
+  width: 12%;
+  background: linear-gradient(90deg, #38bdf8, #f59e0b);
+  transition: width 0.2s ease;
+}
+
+.splash-status-row {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: #e2e8f0;
+}
+
+.splash-f7-video {
+  width: 100%;
+  height: 100%;
+  max-width: 500px;
+  object-fit: cover;
+}
+
+.splash-f7-skip {
+  position: absolute;
+  bottom: calc(var(--sab) + 18px);
+  right: 18px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: rgba(255, 255, 255, 0.52);
+  padding: 4px 8px;
+}
+
+/* ============================================================================
+   HANGAR / HOME FLIGHT DECK
+   ============================================================================ */
+
+.hangar-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  opacity: 0.26;
+  pointer-events: none;
+}
+
+[data-theme="light"] .hangar-bg {
+  background-image: url('/assets/bg/bg_orbit_light.jpg');
+  opacity: 0.44;
+}
+
+[data-theme="dark"] .hangar-bg {
+  background-image: url('/assets/bg/bg_orbit_dark.jpg');
+  opacity: 0.58;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  z-index: 2;
+}
+
+.currency-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-subtle);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink-primary);
+}
+
+.currency-pill img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+.ship-showcase {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.ship-preview-box {
+  width: 104px;
+  height: 104px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle, rgba(24, 88, 184, 0.16), transparent 72%);
+  border-radius: 10px;
+  position: relative;
+}
+
+.ship-preview-box img {
+  width: 92px;
+  height: 92px;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 12px rgba(8, 22, 46, 0.32));
+  animation: shipFloat 3.6s ease-in-out infinite;
+}
+
+@keyframes shipFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+
+.ship-selector-strip {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.ship-tab {
+  position: relative;
+  padding: 3px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-recess);
+  color: var(--ink-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.ship-tab.active {
+  border-color: var(--accent-orange);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2px rgba(232, 81, 8, 0.25);
+}
+
+.ship-tab.locked {
+  opacity: 0.78;
+  color: var(--ink-secondary);
+}
+
+.ship-tab img {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+}
+
+.mode-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.nav-dock {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  margin-top: 6px;
+  z-index: 2;
+}
+
+.nav-dock .hw-btn {
+  min-height: 38px;
+  font-size: 9.5px;
+  padding: 2px 3px;
+  letter-spacing: 0.03em;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* ============================================================================
+   LIVE COMBAT ARENA + HUD
+   ============================================================================ */
+
+.combat-root {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.combat-canvas-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.combat-hud-top {
+  position: absolute;
+  top: calc(var(--sat) + 6px);
+  left: 8px;
+  right: 8px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.combat-hud-top button {
+  pointer-events: auto;
+}
+
+.combat-hud-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.combat-hud-bottom {
+  position: absolute;
+  bottom: calc(var(--sab) + 8px);
+  left: 8px;
+  right: 8px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.combat-hud-bottom button {
+  pointer-events: auto;
+}
+
+.mini-circuit-pod {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(12, 22, 38, 0.78);
+  border: 1.5px solid rgba(245, 186, 54, 0.55);
+  color: #f8fafc;
+}
+
+/* ============================================================================
+   INTERNAL CIRCUIT-WIRING AVIONICS BAY (BETWEEN WAVES)
+   ============================================================================ */
+
+.circuit-stage-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  max-height: 300px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.circuit-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  grid-template-rows: repeat(5, 1fr);
+  gap: 4px;
+  width: min(100%, 294px);
+  height: min(100%, 294px);
+}
+
+.circuit-trace-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.circuit-cell {
+  position: relative;
+  background: var(--img-slot) center / 100% 100% no-repeat;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.1s ease, filter 0.12s ease;
+}
+
+.circuit-cell.blocked {
+  opacity: 0.14;
+  pointer-events: none;
+  filter: grayscale(1);
+}
+
+.circuit-cell.reactor-bay {
+  box-shadow: inset 0 0 0 2px rgba(245, 158, 11, 0.85);
+}
+
+.circuit-cell.weapon-hp {
+  box-shadow: inset 0 0 0 2px rgba(232, 81, 8, 0.75);
+}
+
+.circuit-cell.selected {
+  box-shadow: 0 0 0 2.5px var(--accent-orange), 0 0 12px rgba(232, 81, 8, 0.55);
+  z-index: 4;
+}
+
+.circuit-cell.valid-drop {
+  box-shadow: inset 0 0 0 2.5px #10b981;
+  animation: pulseDrop 1.1s ease-in-out infinite;
+}
+
+@keyframes pulseDrop {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.18); }
+}
+
+.chip-art-icon {
+  width: 78%;
+  height: 78%;
+  border-radius: 4px;
+  background-image: url('/assets/chips/atlas_chips.png');
+  background-size: 800% 1000%;
+  background-repeat: no-repeat;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+  position: relative;
+}
+
+.patch-medallion {
+  width: 50px;
+  height: 50px;
+  flex-shrink: 0;
+  background-image: url('/assets/chips/atlas_patches.png');
+  background-size: 400% 400%;
+  background-repeat: no-repeat;
+}
+
+.patch-medallion.locked {
+  filter: grayscale(0.92) opacity(0.55);
+}
+
+/* Gold Directional Output Indicator Pips on Circuit Chips */
+.port-pip {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #facc15;
+  border: 1.5px solid #0f172a;
+  box-shadow: 0 0 5px rgba(250, 204, 21, 0.9);
+  z-index: 5;
+  pointer-events: none;
+}
+
+.port-pip.dir-0 { top: -2px; left: 50%; transform: translateX(-50%); }
+.port-pip.dir-1 { right: -2px; top: 50%; transform: translateY(-50%); }
+.port-pip.dir-2 { bottom: -2px; left: 50%; transform: translateX(-50%); }
+.port-pip.dir-3 { left: -2px; top: 50%; transform: translateY(-50%); }
+
+.cap-charge-badge {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(15, 23, 42, 0.88);
+  color: #fde047;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 800;
+  z-index: 7;
+}
+
+/* Beveled Gold-Pin PCB Avionics Draft Cards */
+.draft-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.pcb-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 6px 10px;
+  border: 8px solid transparent;
+  border-image-slice: 26 fill;
+  border-image-repeat: stretch;
+  cursor: pointer;
+  text-align: center;
+  transition: transform 0.1s ease;
+}
+
+.pcb-card:active {
+  transform: scale(0.96);
+}
+
+.pcb-card.rarity-common { border-image-source: url('/assets/ui/ui_card_common.png'); }
+.pcb-card.rarity-rare { border-image-source: url('/assets/ui/ui_card_rare.png'); }
+.pcb-card.rarity-epic { border-image-source: url('/assets/ui/ui_card_epic.png'); }
+.pcb-card.rarity-legendary { border-image-source: url('/assets/ui/ui_card_legendary.png'); }
+
+.pcb-card-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 5px;
+  background-image: url('/assets/chips/atlas_chips.png');
+  background-size: 800% 1000%;
+  margin-bottom: 4px;
+}
+
+.tag-pill {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+}
+
+/* ============================================================================
+   POLICY-COMPLIANT SAFE-AREA ADMOB BANNER SLOT (MENU / HANGAR ONLY)
+   ============================================================================ */
+
+.ad-banner-slot {
+  position: fixed;
+  bottom: var(--sab);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 500px;
+  height: var(--banner-h);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-recess);
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+  overflow: hidden;
+}
+
+.ad-banner-slot.hidden {
+  display: none;
+}
+
+/* ============================================================================
+   MODALS, SETTINGS ROWS, MANUAL CARDS & DAILY REWARDS
+   ============================================================================ */
+
+.f7-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(8, 15, 28, 0.72);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--sat) + 14px) 14px calc(var(--sab) + 14px);
+}
+
+.f7-modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.setting-row:last-child {
+  border-bottom: none;
+}
+
+.daily-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.daily-cell {
+  padding: 8px 4px;
+  border-radius: 7px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-recess);
+  text-align: center;
+  font-family: var(--font-mono);
+}
+
+.daily-cell.span-2 {
+  grid-column: span 2;
+}
+
+.daily-cell.current {
+  border-color: var(--accent-orange);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2px rgba(232, 81, 8, 0.28);
+}
+
+.daily-cell.claimed {
+  opacity: 0.55;
+}
+
+.manual-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.manual-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-subtle);
+}
+
+.chip-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px;
+}
+
+.cargo-chip-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 60px;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.cargo-chip-btn.selected {
+  border-color: var(--accent-orange);
+  box-shadow: 0 0 0 2px rgba(232, 81, 8, 0.35);
+}
+
+.toast-banner {
+  position: fixed;
+  top: calc(var(--sat) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 300;
+  padding: 8px 14px;
+  border-radius: 7px;
+  background: #0f1d31;
+  color: #f8fafc;
+  border: 1.5px solid #f5ba36;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
+  max-width: 90vw;
+  text-align: center;
+}

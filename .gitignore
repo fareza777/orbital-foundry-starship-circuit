@@ -1,0 +1,24 @@
+# Dependencies & builds
+node_modules/
+dist/
+assets_src/
+
+# Android Gradle & local signing secrets (NEVER commit upload keystores!)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore/
+android/keystore.properties
+*.jks
+*.keystore
+
+# Release build artifacts kept local (built via gradlew)
+releases/
+
+# IDE & OS
+.vscode/
+.idea/
+*.log
+.DS_Store
+Thumbs.db

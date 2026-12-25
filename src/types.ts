@@ -1,0 +1,226 @@
+export type ThemeMode = 'light' | 'dark';
+
+export type SynergyTag =
+  | 'Rail-Kinetic'
+  | 'Solar-Beam'
+  | 'Arc-Capacitor'
+  | 'Drone-Swarm'
+  | 'Cryo-Cool'
+  | 'Overclock'
+  | 'Ricochet'
+  | 'Shield-Pulse';
+
+export type ItemCategory =
+  | 'reactor'
+  | 'weapon'
+  | 'logic'
+  | 'capacitor'
+  | 'satellite'
+  | 'hull'
+  | 'relic';
+
+export type ItemRarity = 'common' | 'rare' | 'epic' | 'legendary';
+
+export type Direction = 0 | 1 | 2 | 3; // 0=N, 1=E, 2=S, 3=W
+
+export type WeaponArchetype =
+  | 'railgun'
+  | 'solar_mirror'
+  | 'flak_cannon'
+  | 'plasma_torch'
+  | 'arc_emitter'
+  | 'escort_launcher';
+
+export type LogicBehavior =
+  | 'straight'
+  | 'splitter_2'
+  | 'splitter_3'
+  | 'capacitor_bank'
+  | 'overclock_amp'
+  | 'cryo_heatsink'
+  | 'loopback_relay'
+  | 'freq_shifter'
+  | 'phase_delay'
+  | 'ricochet_bus';
+
+export interface ItemStats {
+  damage?: number;
+  pulseRate?: number;        // pulses/sec emitted by reactor
+  pulsePower?: number;       // multiplier or additive pulse strength
+  chargeNeeded?: number;     // pulses stored in capacitor bank before mega-discharge
+  megaMultiplier?: number;   // capacitor discharge power multiplier
+  heatDelta?: number;        // +heat generated or -cooling applied
+  shieldRestore?: number;    // shield restored per pulse
+  maxHull?: number;
+  maxShield?: number;
+  moveSpeed?: number;        // % bonus
+  pickupRange?: number;      // % bonus
+  critChance?: number;       // 0..1
+  pierce?: number;
+  ricochet?: number;
+  projectileCount?: number;
+  droneCount?: number;
+  scrapBonus?: number;       // % titanium scrap bonus
+  loopChance?: number;       // 0..1 chance to echo pulse
+}
+
+export interface ItemDef {
+  id: string;
+  code: string;              // aerospace part code e.g. "RC-01", "WP-14"
+  name: string;
+  category: ItemCategory;
+  rarity: ItemRarity;
+  tags: SynergyTag[];
+  iconIndex: number;         // 0..79 index into Blender-baked atlas_chips.png
+  cost: number;              // Titanium Scrap cost in foundry bench
+  description: string;
+  weaponType?: WeaponArchetype;
+  logicType?: LogicBehavior;
+  /** Output port directions relative to node facing (0=forward/N, 1=right/E, 2=back/S, 3=left/W) */
+  outPorts?: Direction[];
+  stats: ItemStats;
+}
+
+export interface GridSlotDef {
+  x: number;
+  y: number;
+  kind: 'open' | 'reactor_bay' | 'weapon_hardpoint' | 'blocked';
+}
+
+export interface ShipFrameDef {
+  id: string;
+  name: string;
+  designation: string;
+  spriteKey: string;
+  description: string;
+  unlockCost: number;        // 0 for starter ship
+  baseHull: number;
+  baseShield: number;
+  baseSpeed: number;
+  gridCols: number;
+  gridRows: number;
+  layout: GridSlotDef[];
+  starterLoadout: { x: number; y: number; itemId: string; rot: Direction }[];
+  bonusTag: SynergyTag;
+  passiveTitle: string;
+  passiveDesc: string;
+}
+
+export interface PlacedChip {
+  uid: string;
+  itemId: string;
+  x: number;
+  y: number;
+  rot: Direction;
+  storedCharge: number;      // for capacitor banks (0..chargeNeeded)
+  heatLoad: number;
+  lastPulseAt: number;
+  pulseCount: number;
+}
+
+export interface CircuitPulse {
+  id: number;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  progress: number;          // 0..1 along gold conductive bus
+  speed: number;             // cells per second
+  power: number;             // accumulated damage/effect multiplier
+  heat: number;
+  isMega: boolean;           // discharged from Capacitor Bank
+  isCryo: boolean;
+  isOverclock: boolean;
+  isRicochet: boolean;
+  hops: number;
+  color: string;
+}
+
+export interface GameSettings {
+  theme: ThemeMode;
+  sfxEnabled: boolean;
+  ambientEnabled: boolean;
+  hapticsEnabled: boolean;
+  reducedFlash: boolean;
+}
+
+export interface AchievementDef {
+  id: string;
+  title: string;
+  description: string;
+  patchIndex: number;        // 0..15 in Blender-baked atlas_patches.png
+  rewardTitanium: number;
+  target: number;
+  statKey: keyof LifetimeStats;
+}
+
+export interface LifetimeStats {
+  runsStarted: number;
+  runsWon: number;
+  wavesCleared: number;
+  bossesDestroyed: number;
+  enemiesDestroyed: number;
+  asteroidsShattered: number;
+  pulsesRouted: number;
+  megaDischarges: number;
+  titaniumCollected: number;
+  highestAscension: number;
+  highestEndlessWave: number;
+  uniqueItemsDiscovered: number;
+}
+
+export interface SaveState {
+  version: number;
+  checksum: string;
+  onboardingComplete: boolean;
+  settings: GameSettings;
+  titaniumBank: number;            // Meta currency for unlocking Spacecraft Frames & Upgrades
+  unlockedShips: string[];
+  selectedShipId: string;
+  selectedAscension: number;       // 1..20
+  maxUnlockedAscension: number;    // 1..20
+  removeAdsOwned: boolean;
+  dailyStreakDay: number;          // 0..6
+  lastDailyClaimDate: string;      // YYYY-MM-DD
+  lastDailySeedDate: string;       // YYYY-MM-DD
+  dailySeedBestWave: number;
+  lastActiveTimestamp: number;     // epoch ms for Offline Solar Collector
+  discoveredItemIds: string[];
+  claimedAchievements: string[];
+  stats: LifetimeStats;
+  hangarUpgrades: {
+    hullPlating: number;           // 0..5
+    reactorOutput: number;         // 0..5
+    scrapMagnet: number;           // 0..5
+    solarCollector: number;        // 0..5 (boosts offline Titanium/hr)
+  };
+}
+
+export type GameMode = 'orbit_campaign' | 'daily_seed' | 'endless_orbit';
+
+export interface ActiveRunState {
+  mode: GameMode;
+  shipId: string;
+  ascension: number;
+  seed: number;
+  wave: number;                    // 1..10 in campaign (Boss on 5 & 10), infinite in endless
+  maxWaves: number;
+  scrap: number;                   // In-run Titanium Scrap for buying/rerolling avionics
+  solarCells: number;
+  hull: number;
+  maxHull: number;
+  shield: number;
+  maxShield: number;
+  placedChips: PlacedChip[];
+  cargoChips: string[];            // Owned unmounted chips in cargo tray
+  relicIds: string[];              // Equipped passive orbital telemetry relics
+  shieldRebootUsed: boolean;       // 1x per run opt-in Rewarded Ad emergency reboot
+  extraDraftUsedWave: number;      // Wave index where extra draft ad was used
+  enemiesDefeated: number;
+  bossesDefeated: number;
+  totalDamageDealt: number;
+  pulsesFired: number;
+  megaDischarges: number;
+  rerollCost: number;
+  draftOffers: string[];
+}
