@@ -70,6 +70,17 @@ interface BeamEffect {
   width: number;
   ttl: number;
   maxTtl: number;
+  jagged?: boolean;
+}
+
+interface FloatingTick {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  big: boolean;
+  life: number;
+  maxLife: number;
 }
 
 interface Particle {
@@ -208,6 +219,7 @@ export class OrbitalCombatEngine {
   private beams: BeamEffect[] = [];
   private particles: Particle[] = [];
   private pickups: Pickup[] = [];
+  private ticks: FloatingTick[] = [];
 
   // Telemetry counters for this wave
   private scrapEarned = 0;
@@ -850,9 +862,10 @@ export class OrbitalCombatEngine {
         x2: best.x,
         y2: best.y,
         color: isCryo ? '#38BDF8' : '#FBBF24',
-        width: isMega ? 7.5 : 4.0,
-        ttl: 0.18,
-        maxTtl: 0.18,
+        width: isMega ? 7.0 : 3.6,
+        ttl: 0.20,
+        maxTtl: 0.20,
+        jagged: true,
       });
       this.spawnVfx(best.x, best.y, 2, 2, isMega ? 54 : 32, 0.18);
       this.damageEnemy(best, curDmg, isCryo, isMega);
@@ -1179,6 +1192,18 @@ export class OrbitalCombatEngine {
       this.spawnVfx(e.x, e.y, 1, 2, 54, 0.22);
     }
 
+    if (this.ticks.length < 28 && (isMega || finalDmg >= 20 || Math.random() < 0.45)) {
+      this.ticks.push({
+        x: e.x + (Math.random() - 0.5) * 18,
+        y: e.y - e.radius * 0.6,
+        text: `${Math.round(finalDmg)}`,
+        color: isMega ? '#FDE047' : isCryo ? '#67E8F9' : '#FFFFFF',
+        big: isMega || finalDmg >= 45,
+        life: 0.55,
+        maxLife: 0.55,
+      });
+    }
+
     if (e.hp <= 0) {
       this.destroyEnemy(e);
     }
@@ -1376,6 +1401,12 @@ export class OrbitalCombatEngine {
       pt.rot += pt.spin * dt;
       if (pt.life <= 0) this.particles.splice(i, 1);
     }
+    for (let i = this.ticks.length - 1; i >= 0; i--) {
+      const tk = this.ticks[i];
+      tk.life -= dt;
+      tk.y -= 42 * dt;
+      if (tk.life <= 0) this.ticks.splice(i, 1);
+    }
   }
 
   private findNearestEnemy(x: number, y: number, maxRange: number, excludeId = -1): EnemyEntity | null {
@@ -1465,23 +1496,28 @@ export class OrbitalCombatEngine {
       bg.fillRect(0, 0, this.width, this.height);
     }
 
-    // Subtle scrolling orbital altitude telemetry meridian grid
+    // Soft high-altitude atmospheric cirrus streaks + directional floating drop shadows for 3D orbital depth!
     bg.save();
-    bg.strokeStyle = dark ? 'rgba(148, 197, 255, 0.08)' : 'rgba(15, 42, 82, 0.08)';
-    bg.lineWidth = 1;
-    const step = 64;
-    const offY = (this.simTime * 36) % step;
-    for (let y = offY; y < this.height; y += step) {
+    for (let c = 0; c < 5; c++) {
+      const cx = ((c * 137 + this.simTime * (12 + c * 3)) % (this.width + 180)) - 90;
+      const cy = ((c * 193 + this.simTime * (48 + c * 11)) % (this.height + 220)) - 110;
+      const grad = bg.createRadialGradient(cx, cy, 8, cx, cy, 92);
+      grad.addColorStop(0, dark ? 'rgba(148, 197, 255, 0.055)' : 'rgba(255, 255, 255, 0.14)');
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      bg.fillStyle = grad;
       bg.beginPath();
-      bg.moveTo(0, y);
-      bg.lineTo(this.width, y);
-      bg.stroke();
+      bg.ellipse(cx, cy, 92, 42, 0.3, 0, Math.PI * 2);
+      bg.fill();
     }
-    for (let x = step; x < this.width; x += step) {
+    bg.fillStyle = dark ? 'rgba(0, 0, 0, 0.38)' : 'rgba(6, 26, 62, 0.24)';
+    bg.beginPath();
+    bg.ellipse(this.px + 14, this.py + 22, 28, 20, this.bankAngle, 0, Math.PI * 2);
+    bg.fill();
+    for (const e of this.enemies) {
+      if (!e.active) continue;
       bg.beginPath();
-      bg.moveTo(x, 0);
-      bg.lineTo(x, this.height);
-      bg.stroke();
+      bg.ellipse(e.x + 12, e.y + 18, e.radius * 0.92, e.radius * 0.72, 0, 0, Math.PI * 2);
+      bg.fill();
     }
     bg.restore();
 
@@ -1581,22 +1617,35 @@ export class OrbitalCombatEngine {
       fx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 4);
     }
 
-    // Draw Solar Beams & High-Voltage Arc-Capacitor Chains
+    // Draw Solar Beams & Forked High-Voltage Arc-Capacitor Lightning Bolts!
     for (const b of this.beams) {
       const a = Math.max(0, b.ttl / b.maxTtl);
       fx.save();
       fx.globalCompositeOperation = 'lighter';
       fx.strokeStyle = b.color;
-      fx.globalAlpha = a * 0.88;
+      fx.globalAlpha = a * 0.92;
       fx.lineWidth = b.width;
       fx.lineCap = 'round';
+      fx.lineJoin = 'round';
       fx.beginPath();
       fx.moveTo(b.x1, b.y1);
+      if (b.jagged) {
+        const segs = 6;
+        const dx = b.x2 - b.x1;
+        const dy = b.y2 - b.y1;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / len;
+        const ny = dx / len;
+        for (let s = 1; s < segs; s++) {
+          const t = s / segs;
+          const jitter = Math.sin(s * 17.3 + this.simTime * 60) * 12;
+          fx.lineTo(b.x1 + dx * t + nx * jitter, b.y1 + dy * t + ny * jitter);
+        }
+      }
       fx.lineTo(b.x2, b.y2);
       fx.stroke();
-      // White hot inner core
       fx.strokeStyle = '#FFFFFF';
-      fx.lineWidth = Math.max(1.5, b.width * 0.4);
+      fx.lineWidth = Math.max(1.5, b.width * 0.38);
       fx.stroke();
       fx.restore();
     }
@@ -1674,6 +1723,21 @@ export class OrbitalCombatEngine {
         fx.fillStyle = pt.color || '#CBD5E1';
         fx.fillRect(-pt.size * 0.6, -pt.size * 0.35, pt.size * 1.2, pt.size * 0.7);
       }
+      fx.restore();
+    }
+
+    // Crisp floating telemetry damage numbers
+    for (const tk of this.ticks) {
+      const a = Math.max(0, tk.life / tk.maxLife);
+      fx.save();
+      fx.globalAlpha = a;
+      fx.font = tk.big ? '700 15px "JetBrains Mono", monospace' : '700 11px "JetBrains Mono", monospace';
+      fx.textAlign = 'center';
+      fx.strokeStyle = 'rgba(7, 13, 24, 0.85)';
+      fx.lineWidth = 3;
+      fx.strokeText(tk.text, tk.x, tk.y);
+      fx.fillStyle = tk.color;
+      fx.fillText(tk.text, tk.x, tk.y);
       fx.restore();
     }
 

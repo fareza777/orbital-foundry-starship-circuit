@@ -129,20 +129,21 @@ void main() {
   float ndl = max(dot(N, Lsun), 0.0);
   float earthDiff = max(dot(N, Learth), 0.0);
 
-  // Metallic orbital sunlight specular glint (Blinn-Phong scaled by roughness & metallic mask)
+  // Metallic orbital sunlight specular glint + crisp Fresnel rim edge highlight!
   vec3 H = normalize(Lsun + V);
-  float shininess = mix(96.0, 10.0, rough);
-  float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.28, 1.45, metal);
+  float shininess = mix(118.0, 12.0, rough);
+  float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.32, 1.75, metal);
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.32;
 
   vec3 baseCol = alb.rgb * u_tint;
-  vec3 ambient = mix(vec3(0.62, 0.69, 0.78), vec3(0.38, 0.44, 0.54), u_darkMode);
-  vec3 sunCol = vec3(1.06, 1.02, 0.94);
-  vec3 earthCol = mix(vec3(0.26, 0.48, 0.74), vec3(0.14, 0.28, 0.52), u_darkMode);
+  vec3 ambient = mix(vec3(0.72, 0.77, 0.84), vec3(0.48, 0.54, 0.64), u_darkMode);
+  vec3 sunCol = vec3(1.12, 1.07, 0.97);
+  vec3 earthCol = mix(vec3(0.24, 0.52, 0.86), vec3(0.14, 0.32, 0.60), u_darkMode);
 
-  vec3 lit = baseCol * (ambient + sunCol * ndl * 0.58 + earthCol * earthDiff * 0.22) * ao;
-  // Add sparkling metallic orbital glints tinted by base metal color (gold foil glints gold, titanium glints white!)
-  vec3 specTint = mix(vec3(1.0, 0.98, 0.92), baseCol * 1.25 + vec3(0.2), metal);
-  lit += specTint * spec * (0.78 + 0.22 * (1.0 - u_darkMode));
+  vec3 lit = baseCol * (ambient + sunCol * ndl * 0.52 + earthCol * earthDiff * 0.24) * ao;
+  vec3 specTint = mix(vec3(1.0, 0.98, 0.92), baseCol * 1.25 + vec3(0.24), metal);
+  lit += specTint * spec * (0.85 + 0.20 * (1.0 - u_darkMode));
+  lit += mix(vec3(0.55, 0.82, 1.0), vec3(0.35, 0.68, 1.0), u_darkMode) * rim;
 
   // Thermal radiator heat glow ramp & crisp impact flash
   lit += vec3(1.0, 0.36, 0.06) * u_heatGlow * 0.55;

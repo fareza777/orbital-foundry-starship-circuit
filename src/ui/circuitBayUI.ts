@@ -133,7 +133,7 @@ export class CircuitBayController {
     const cellW = w / ship.gridCols;
     const cellH = h / ship.gridRows;
 
-    // 1. Draw conductive gold bus trace connections between linked adjacent nodes
+    // 1. Draw sleek dual-rail copper/gold PCB conductive bus traces between linked adjacent nodes
     ctx.save();
     for (const chip of this.run.placedChips) {
       const def = ITEMS_BY_ID[chip.itemId];
@@ -148,51 +148,80 @@ export class CircuitBayController {
         if (!target) continue;
         const ex = (tx + 0.5) * cellW;
         const ey = (ty + 0.5) * cellH;
-        ctx.strokeStyle = 'rgba(234, 179, 8, 0.72)';
-        ctx.lineWidth = 3.5;
+        // Soft outer fiber-optic copper glow rail
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+        ctx.lineWidth = 7.5;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(sx, sy);
         ctx.lineTo(ex, ey);
         ctx.stroke();
 
-        // Crisp tiny gold directional chevron midpoint
+        // Precision 24k gold PCB center trace
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.92)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+
+        // Sleek directional chevron arrow
         const mx = (sx + ex) * 0.5;
         const my = (sy + ey) * 0.5;
         const ang = Math.atan2(ey - sy, ex - sx);
-        ctx.fillStyle = '#FACC15';
+        ctx.fillStyle = '#FEF08A';
         ctx.beginPath();
-        ctx.moveTo(mx + Math.cos(ang) * 5, my + Math.sin(ang) * 5);
-        ctx.lineTo(mx + Math.cos(ang + 2.4) * 4.5, my + Math.sin(ang + 2.4) * 4.5);
-        ctx.lineTo(mx + Math.cos(ang - 2.4) * 4.5, my + Math.sin(ang - 2.4) * 4.5);
+        ctx.moveTo(mx + Math.cos(ang) * 5.2, my + Math.sin(ang) * 5.2);
+        ctx.lineTo(mx + Math.cos(ang + 2.35) * 4.2, my + Math.sin(ang + 2.35) * 4.2);
+        ctx.lineTo(mx + Math.cos(ang - 2.35) * 4.2, my + Math.sin(ang - 2.35) * 4.2);
         ctx.closePath();
         ctx.fill();
       }
     }
 
-    // 2. Draw glowing live power pulses zipping along traces!
+    // 2. Draw sleek elongated glowing fiber-optic laser light packets zipping along traces!
+    ctx.globalCompositeOperation = 'lighter';
     for (const p of this.sim.pulses) {
-      const px = (p.fromX + (p.toX - p.fromX) * p.progress + 0.5) * cellW;
-      const py = (p.fromY + (p.toY - p.fromY) * p.progress + 0.5) * cellH;
-      const rad = p.isMega ? 6.5 : 4.2;
-      const grad = ctx.createRadialGradient(px, py, 1, px, py, rad * 2.1);
-      grad.addColorStop(0, '#FFFFFF');
-      grad.addColorStop(0.45, p.color);
-      grad.addColorStop(1, 'rgba(250, 204, 21, 0)');
-      ctx.fillStyle = grad;
+      const x1 = (p.fromX + 0.5) * cellW;
+      const y1 = (p.fromY + 0.5) * cellH;
+      const x2 = (p.toX + 0.5) * cellW;
+      const y2 = (p.toY + 0.5) * cellH;
+      const headT = p.progress;
+      const tailT = Math.max(0, p.progress - (p.isMega ? 0.42 : 0.28));
+      const hx = x1 + (x2 - x1) * headT;
+      const hy = y1 + (y2 - y1) * headT;
+      const tx = x1 + (x2 - x1) * tailT;
+      const ty = y1 + (y2 - y1) * tailT;
+
+      const grad = ctx.createLinearGradient(tx, ty, hx, hy);
+      grad.addColorStop(0, 'rgba(250, 204, 21, 0)');
+      grad.addColorStop(0.55, p.color);
+      grad.addColorStop(1, '#FFFFFF');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = p.isMega ? 6.0 : 3.6;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.arc(px, py, rad * 2.1, 0, Math.PI * 2);
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+
+      // Tiny crisp incandescent leading spark
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(hx, hy, p.isMega ? 3.2 : 2.0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 3. Draw arrival fire flashes on active weapons & capacitor banks
+    // 3. Draw crisp arrival trigger halos on active weapons & capacitor banks
     for (const fl of this.sim.recentFireFlash) {
       const fx = (fl.x + 0.5) * cellW;
       const fy = (fl.y + 0.5) * cellH;
+      const t = Math.min(1, fl.ttl * 3);
       ctx.strokeStyle = fl.color;
-      ctx.globalAlpha = Math.min(1, fl.ttl * 3);
-      ctx.lineWidth = fl.mega ? 3.5 : 2;
+      ctx.globalAlpha = t * 0.9;
+      ctx.lineWidth = fl.mega ? 3.0 : 1.8;
       ctx.beginPath();
-      ctx.arc(fx, fy, cellW * (fl.mega ? 0.44 : 0.34), 0, Math.PI * 2);
+      ctx.arc(fx, fy, cellW * (0.28 + (1 - t) * (fl.mega ? 0.24 : 0.14)), 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.restore();
