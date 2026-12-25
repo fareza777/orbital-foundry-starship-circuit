@@ -1,15 +1,14 @@
 /**
- * Orbital Foundry: Starship Circuit — Real-Time Internal Signal Routing Simulation Engine
+ * Orbital Foundry: Starship Circuit — AAA v3 Internal Signal Routing Simulation Engine
  *
- * Drives BOTH:
- *   1. Live Combat Action: Reactor Cores emit timed pulses along conductive gold traces;
- *      Splitters fork signals; Capacitor Banks accumulate 3-4 pulses before firing 1
- *      catastrophic Mega-Discharge; Overclock Amplifiers surge power & heat; Cryo Heat-Sinks
- *      cool the grid & chill pulses; Loopback Relays echo pulses; Frequency Shifters & Shield
- *      Capacitors recharge thermal shields; mounted Weapon Pods & Escort Satellites fire on
- *      exact engineered rhythms!
- *   2. Interactive Avionics Bay Preview: Runs the exact same simulation live while wiring so
- *      players SEE golden power pulses racing through their engineered circuit in real time!
+ * Upgraded Features:
+ *  - Real Hardpoint & Reactor Bay Slot Bonuses:
+ *      * CORE (reactor_bay) -> +25% Pulse Rate (+50% with Boss Relic BR-05)
+ *      * POD (weapon_hardpoint) -> +35% Damage & +1 Pierce (+70% / +2 with Boss Relic BR-05)
+ *  - Chip Fusion Scaling: Lv.1 = 1.0x | Lv.2 = 1.45x | Lv.3 = 1.95x
+ *  - Thermal Overdrive Redline Sweet Spot (70%–95% heat -> +45% Power, or +65% zero-throttle with BR-04!)
+ *  - Live Powered/Unpowered (`poweredUids`) detection + Real-Time Estimated DPS & Mega-Burst Telemetry!
+ *  - Full support for all 6 Rule-Changing Boss Telemetry Relics + Active Surge/Cryo Vent trigger!
  */
 
 import { ITEMS_BY_ID, SYNERGY_INFO } from '../data/itemsCatalog';
@@ -17,6 +16,7 @@ import { SHIPS_BY_ID } from '../data/shipsAndModes';
 import type {
   CircuitPulse,
   Direction,
+  GridSlotDef,
   ItemDef,
   PlacedChip,
   ShipFrameDef,
@@ -31,6 +31,8 @@ export interface WeaponFireEvent {
   isCryo: boolean;
   isOverclock: boolean;
   isRicochet: boolean;
+  inRedline: boolean;
+  onHardpoint: boolean;
   extraPierce: number;
   extraRicochet: number;
   extraCrit: number;
@@ -43,6 +45,7 @@ export interface CircuitStepResult {
   pulsesCreated: number;
   megaDischarges: number;
   heatLevel: number;        // 0..100 normalized ship thermal bar
+  inRedline: boolean;       // 70..95 thermal overdrive sweet spot (+45% power!)
   overheated: boolean;
 }
 
@@ -56,13 +59,20 @@ export interface CircuitSummary {
   scrapBonusPct: number;
   escortSatellites: Array<{ item: ItemDef; count: number }>;
   estimatedPulsesPerSec: number;
+  estimatedDps: number;
   netHeatPerSec: number;
   connectedWeaponCount: number;
   totalWeaponCount: number;
+  poweredUids: Set<string>;
 }
 
 const DIR_DX = [0, 1, 0, -1];
 const DIR_DY = [-1, 0, 1, 0];
+
+export function chipLevelMult(level?: number): number {
+  const lv = level || 1;
+  return lv >= 3 ? 1.95 : lv === 2 ? 1.45 : 1.0;
+}
 
 export function rotateDir(baseDir: Direction, rot: Direction): Direction {
   return ((baseDir + rot) & 3) as Direction;
@@ -75,34 +85,55 @@ export function getWorldOutPorts(item: ItemDef, rot: Direction): Direction[] {
 
 export class CircuitSimulator {
   private ship: ShipFrameDef;
+  private slotMap = new Map<string, GridSlotDef>();
   private chips: PlacedChip[] = [];
   private relicIds: string[] = [];
+  private bossRelicIds: string[] = [];
   private gridMap = new Map<string, PlacedChip>();
   private reactorTimers = new Map<string, number>();
   public pulses: CircuitPulse[] = [];
   private nextPulseId = 1;
   public heatLevel = 0; // 0..100
   public overheated = false;
+  public inRedline = false;
   private overheatCooldown = 0;
   public recentFireFlash: Array<{ x: number; y: number; color: string; ttl: number; mega: boolean }> = [];
   public summary: CircuitSummary;
   private hangarReactorBonus = 0;
 
-  constructor(shipId: string, chips: PlacedChip[], relicIds: string[], hangarReactorLevel = 0) {
+  constructor(
+    shipId: string,
+    chips: PlacedChip[],
+    relicIds: string[],
+    hangarReactorLevel = 0,
+    bossRelicIds: string[] = []
+  ) {
     this.ship = SHIPS_BY_ID[shipId] || SHIPS_BY_ID.delta_interceptor;
+    for (const s of this.ship.layout) {
+      this.slotMap.set(`${s.x},${s.y}`, s);
+    }
     this.hangarReactorBonus = hangarReactorLevel * 0.06;
-    this.syncLoadout(chips, relicIds);
+    this.bossRelicIds = bossRelicIds;
+    this.syncLoadout(chips, relicIds, bossRelicIds);
     this.summary = this.computeSummary();
   }
 
-  syncLoadout(chips: PlacedChip[], relicIds: string[]) {
+  hasBossRelic(id: string): boolean {
+    return this.bossRelicIds.includes(id);
+  }
+
+  getSlotKind(x: number, y: number): GridSlotDef['kind'] {
+    return this.slotMap.get(`${x},${y}`)?.kind || 'open';
+  }
+
+  syncLoadout(chips: PlacedChip[], relicIds: string[], bossRelicIds?: string[]) {
     this.chips = chips;
     this.relicIds = relicIds;
+    if (bossRelicIds) this.bossRelicIds = bossRelicIds;
     this.gridMap.clear();
     for (const c of chips) {
       this.gridMap.set(`${c.x},${c.y}`, c);
     }
-    // Keep timers for existing reactors
     const valid = new Set(chips.map((c) => c.uid));
     for (const k of Array.from(this.reactorTimers.keys())) {
       if (!valid.has(k)) this.reactorTimers.delete(k);
@@ -126,6 +157,57 @@ export class CircuitSimulator {
     return 0;
   }
 
+  /** Triggered by Active Tactical Switch (SURGE / CRYO VENT) during live combat! */
+  triggerThermalVentAndSurge(): WeaponFireEvent[] {
+    this.heatLevel = 0;
+    this.overheated = false;
+    this.inRedline = false;
+    const events: WeaponFireEvent[] = [];
+    for (const chip of this.chips) {
+      const def = ITEMS_BY_ID[chip.itemId];
+      if (!def) continue;
+      if (def.logicType === 'capacitor_bank') {
+        chip.storedCharge = 0;
+      }
+      if ((def.category === 'weapon' || def.category === 'satellite') && this.summary.poweredUids.has(chip.uid)) {
+        const onHardpoint = this.getSlotKind(chip.x, chip.y) === 'weapon_hardpoint';
+        const hpMult = onHardpoint ? (this.hasBossRelic('br_hardpoint_amp') ? 1.7 : 1.35) : 1.0;
+        events.push({
+          chip,
+          item: def,
+          power: 2.35 * chipLevelMult(chip.level) * hpMult,
+          isMega: true,
+          isCryo: true,
+          isOverclock: true,
+          isRicochet: true,
+          inRedline: true,
+          onHardpoint,
+          extraPierce: onHardpoint ? 2 : 1,
+          extraRicochet: 1,
+          extraCrit: 0.35,
+          hops: 2,
+        });
+      }
+    }
+    return events;
+  }
+
+  /** Inject a free bonus feedback pulse from Kinetic Feedback Boss Relic (BR-03) */
+  injectFeedbackPulse() {
+    for (const chip of this.chips) {
+      const def = ITEMS_BY_ID[chip.itemId];
+      if (def?.category !== 'reactor') continue;
+      for (const dir of getWorldOutPorts(def, chip.rot)) {
+        const tx = chip.x + DIR_DX[dir];
+        const ty = chip.y + DIR_DY[dir];
+        if (this.gridMap.has(`${tx},${ty}`) && this.pulses.length < 88) {
+          this.enqueuePulse(this.pulses, chip.x, chip.y, tx, ty, 3.4, 1.25 * chipLevelMult(chip.level), 0, false, false, true, true, 1);
+          return;
+        }
+      }
+    }
+  }
+
   computeSummary(): CircuitSummary {
     const synergyCounts: Record<SynergyTag, number> = {
       'Rail-Kinetic': 0,
@@ -147,45 +229,48 @@ export class CircuitSimulator {
     let netHeatPerSec = 0;
     const escortSatellites: Array<{ item: ItemDef; count: number }> = [];
 
-    // Count unique tags across placed chips + equipped relics + ship affinity bonus
     synergyCounts[this.ship.bonusTag] += 1;
 
-    const allDefs: ItemDef[] = [];
+    const allDefs: Array<{ def: ItemDef; lvMult: number }> = [];
+    const hardpointAmp = this.hasBossRelic('br_hardpoint_amp');
+
     for (const c of this.chips) {
       const def = ITEMS_BY_ID[c.itemId];
       if (!def) continue;
-      allDefs.push(def);
+      const lvMult = chipLevelMult(c.level);
+      allDefs.push({ def, lvMult });
       if (def.category === 'reactor') {
-        estimatedPulsesPerSec += def.stats.pulseRate || 1.0;
+        const onBay = this.getSlotKind(c.x, c.y) === 'reactor_bay';
+        const bayMult = onBay ? (hardpointAmp ? 1.5 : 1.25) : 1.0;
+        estimatedPulsesPerSec += (def.stats.pulseRate || 1.0) * lvMult * bayMult;
       }
       netHeatPerSec += def.stats.heatDelta || 0;
     }
     for (const rid of this.relicIds) {
       const def = ITEMS_BY_ID[rid];
       if (def) {
-        allDefs.push(def);
+        allDefs.push({ def, lvMult: 1.0 });
         netHeatPerSec += (def.stats.heatDelta || 0) * 0.5;
       }
     }
 
-    for (const def of allDefs) {
+    for (const { def, lvMult } of allDefs) {
       for (const tag of def.tags) {
         synergyCounts[tag] = (synergyCounts[tag] || 0) + 1;
       }
-      totalMaxHullBonus += def.stats.maxHull || 0;
-      totalMaxShieldBonus += def.stats.maxShield || 0;
-      moveSpeedBonusPct += def.stats.moveSpeed || 0;
-      pickupRangeBonusPct += def.stats.pickupRange || 0;
-      scrapBonusPct += def.stats.scrapBonus || 0;
+      totalMaxHullBonus += Math.round((def.stats.maxHull || 0) * lvMult);
+      totalMaxShieldBonus += Math.round((def.stats.maxShield || 0) * lvMult);
+      moveSpeedBonusPct += Math.round((def.stats.moveSpeed || 0) * lvMult);
+      pickupRangeBonusPct += Math.round((def.stats.pickupRange || 0) * lvMult);
+      scrapBonusPct += Math.round((def.stats.scrapBonus || 0) * lvMult);
       if (def.stats.droneCount && def.stats.droneCount > 0) {
         escortSatellites.push({ item: def, count: def.stats.droneCount });
       }
     }
 
-    // Apply Synergy tier bonuses to summary stats
     if (synergyCounts['Shield-Pulse'] >= 2) totalMaxShieldBonus += 25;
     if (synergyCounts['Shield-Pulse'] >= 6) totalMaxShieldBonus += 70;
-    if (synergyCounts['Drone-Swarm'] >= 6) {
+    if (synergyCounts['Drone-Swarm'] >= 6 || this.hasBossRelic('br_escort_overdrive')) {
       const bonusSat = ITEMS_BY_ID.st_01;
       if (bonusSat) escortSatellites.push({ item: bonusSat, count: 1 });
     }
@@ -208,39 +293,87 @@ export class CircuitSimulator {
     });
     activeSynergies.sort((a, b) => b.tier - a.tier || b.count - a.count);
 
-    // Breadth-first reachability check from reactors to weapon pods
-    const reachable = new Set<string>();
+    // Breadth-first signal power propagation + analytical Live DPS estimate
+    const poweredUids = new Set<string>();
+    const nodeFlux = new Map<string, number>(); // estimated effective power/sec arriving at each cell
     const queue: PlacedChip[] = [];
+
     for (const c of this.chips) {
       const def = ITEMS_BY_ID[c.itemId];
       if (def?.category === 'reactor') {
-        reachable.add(c.uid);
+        poweredUids.add(c.uid);
+        const onBay = this.getSlotKind(c.x, c.y) === 'reactor_bay';
+        const bayMult = onBay ? (hardpointAmp ? 1.5 : 1.25) : 1.0;
+        const lvMult = chipLevelMult(c.level);
+        const flux = (def.stats.pulseRate || 1.0) * (def.stats.pulsePower || 1.0) * lvMult * bayMult;
+        nodeFlux.set(c.uid, flux);
         queue.push(c);
       }
     }
+
+    const visitedEdges = new Set<string>();
     while (queue.length > 0) {
       const cur = queue.shift()!;
       const def = ITEMS_BY_ID[cur.itemId];
       if (!def) continue;
+      const curFlux = nodeFlux.get(cur.uid) || 1.0;
+      const lvMult = chipLevelMult(cur.level);
+      let outFlux = curFlux;
+      if (def.category === 'logic') {
+        if (def.logicType === 'capacitor_bank') {
+          const needed = this.hasBossRelic('br_rapid_cap') ? 2 : (def.stats.chargeNeeded || 3);
+          const mega = (def.stats.megaMultiplier || 3.4) * lvMult * (this.hasBossRelic('br_rapid_cap') ? 1.3 : 1.0);
+          outFlux = (curFlux / needed) * mega;
+        } else {
+          const baseP = def.stats.pulsePower || 1.05;
+          const effP =
+            this.hasBossRelic('br_lossless_split') && (def.logicType === 'splitter_2' || def.logicType === 'splitter_3')
+              ? Math.max(1.0, baseP)
+              : baseP;
+          outFlux = curFlux * effP * (1 + (lvMult - 1) * 0.5);
+        }
+      } else if (def.category === 'weapon' || def.category === 'satellite') {
+        outFlux = curFlux * 0.55;
+      }
+
       for (const dir of getWorldOutPorts(def, cur.rot)) {
         const nx = cur.x + DIR_DX[dir];
         const ny = cur.y + DIR_DY[dir];
         const next = this.gridMap.get(`${nx},${ny}`);
-        if (next && !reachable.has(next.uid)) {
-          reachable.add(next.uid);
-          queue.push(next);
+        const edgeKey = `${cur.uid}->${next?.uid || ''}`;
+        if (next && !visitedEdges.has(edgeKey)) {
+          visitedEdges.add(edgeKey);
+          nodeFlux.set(next.uid, (nodeFlux.get(next.uid) || 0) + outFlux);
+          if (!poweredUids.has(next.uid)) {
+            poweredUids.add(next.uid);
+            queue.push(next);
+          }
         }
       }
     }
 
     let connectedWeaponCount = 0;
     let totalWeaponCount = 0;
+    let estimatedDps = 0;
+
     for (const c of this.chips) {
       const def = ITEMS_BY_ID[c.itemId];
-      if (def && (def.category === 'weapon' || def.category === 'satellite')) {
+      if (!def) continue;
+      if (def.category === 'weapon' || def.category === 'satellite') {
         totalWeaponCount++;
-        if (reachable.has(c.uid)) connectedWeaponCount++;
+        if (poweredUids.has(c.uid)) {
+          connectedWeaponCount++;
+          const onHp = this.getSlotKind(c.x, c.y) === 'weapon_hardpoint';
+          const hpMult = onHp ? (hardpointAmp ? 1.7 : 1.35) : 1.0;
+          const flux = nodeFlux.get(c.uid) || 1.0;
+          const proj = def.stats.projectileCount || 1;
+          estimatedDps += (def.stats.damage || 16) * proj * chipLevelMult(c.level) * hpMult * flux;
+        }
       }
+    }
+    // Add passive escort satellite DPS
+    for (const sat of escortSatellites) {
+      estimatedDps += (sat.item.stats.damage || 14) * sat.count * 1.4;
     }
 
     return {
@@ -253,9 +386,11 @@ export class CircuitSimulator {
       scrapBonusPct,
       escortSatellites,
       estimatedPulsesPerSec,
+      estimatedDps: Math.round(estimatedDps),
       netHeatPerSec,
       connectedWeaponCount,
       totalWeaponCount,
+      poweredUids,
     };
   }
 
@@ -266,7 +401,6 @@ export class CircuitSimulator {
     let pulsesCreated = 0;
     let megaDischarges = 0;
 
-    // Aggregate relic global modifiers
     let relicRateBonus = this.hangarReactorBonus;
     let relicPowerMult = 1.0;
     let relicMegaBonus = 0;
@@ -289,33 +423,42 @@ export class CircuitSimulator {
       relicHeatDelta += r.stats.heatDelta || 0;
     }
 
-    // Synergy modifiers
     const ovcTier = this.getSynergyTier('Overclock');
     const cryoTier = this.getSynergyTier('Cryo-Cool');
     const arcTier = this.getSynergyTier('Arc-Capacitor');
     const ricoTier = this.getSynergyTier('Ricochet');
     const shdTier = this.getSynergyTier('Shield-Pulse');
+    const zeroThrottle = this.hasBossRelic('br_redline_master') || cryoTier === 3;
+    const hardpointAmp = this.hasBossRelic('br_hardpoint_amp');
 
-    const rateMult = 1 + relicRateBonus + (ovcTier === 3 ? 0.60 : ovcTier === 2 ? 0.35 : ovcTier === 1 ? 0.16 : 0);
-    const busSpeed = 2.65 * (1 + (ovcTier >= 1 ? 0.22 : 0));
+    const rateMult = 1 + relicRateBonus + (ovcTier === 3 ? 0.6 : ovcTier === 2 ? 0.35 : ovcTier === 1 ? 0.16 : 0);
+    const busSpeed = 2.75 * (1 + (ovcTier >= 1 ? 0.22 : 0));
 
-    // Passive thermal radiation cooling
-    const cryoCoolBonus = cryoTier === 3 ? 28 : cryoTier === 2 ? 18 : cryoTier === 1 ? 12 : 7;
+    // Passive thermal cooling
+    const cryoCoolBonus = cryoTier === 3 ? 28 : cryoTier === 2 ? 18 : cryoTier === 1 ? 12 : 7.5;
     this.heatLevel = Math.max(0, this.heatLevel - (cryoCoolBonus + Math.max(0, -relicHeatDelta * 0.4)) * dt);
+
+    // Thermal Overdrive Redline Sweet Spot (70%..95% heat grants +45% Power; BR-04 boosts to +65%!)
+    this.inRedline = this.heatLevel >= 70 && (!this.overheated || zeroThrottle);
+
     if (this.overheated) {
       this.overheatCooldown -= dt;
-      if (this.overheatCooldown <= 0 || this.heatLevel < 35) {
+      if (zeroThrottle || this.overheatCooldown <= 0 || this.heatLevel < 38) {
         this.overheated = false;
       }
     }
 
-    const thermalRateFactor = this.overheated && cryoTier < 3 ? 0.55 : 1.0;
+    const thermalRateFactor = this.overheated && !zeroThrottle ? 0.55 : 1.0;
+    const redlineMult = this.inRedline ? (this.hasBossRelic('br_redline_master') ? 1.65 : 1.45) : 1.0;
 
-    // 1. Reactor Cores emit fresh pulses along their rotated output ports
+    // 1. Reactor Cores emit pulses (with +25% / +50% CORE Reactor Bay bonus & Chip Fusion level scaling!)
     for (const chip of this.chips) {
       const def = ITEMS_BY_ID[chip.itemId];
       if (!def || def.category !== 'reactor') continue;
-      const interval = 1 / Math.max(0.25, (def.stats.pulseRate || 1.0) * rateMult * thermalRateFactor);
+      const onBay = this.getSlotKind(chip.x, chip.y) === 'reactor_bay';
+      const bayMult = onBay ? (hardpointAmp ? 1.5 : 1.25) : 1.0;
+      const lvMult = chipLevelMult(chip.level);
+      const interval = 1 / Math.max(0.25, (def.stats.pulseRate || 1.0) * lvMult * bayMult * rateMult * thermalRateFactor);
       const t = (this.reactorTimers.get(chip.uid) || interval * 0.5) + dt;
       if (t >= interval) {
         this.reactorTimers.set(chip.uid, t - interval);
@@ -326,19 +469,18 @@ export class CircuitSimulator {
           const tx = chip.x + DIR_DX[dir];
           const ty = chip.y + DIR_DY[dir];
           if (this.gridMap.has(`${tx},${ty}`)) {
-            const isCryo = def.tags.includes('Cryo-Cool');
-            const isOvc = def.tags.includes('Overclock');
-            this.spawnPulse(
+            this.enqueuePulse(
+              this.pulses,
               chip.x,
               chip.y,
               tx,
               ty,
               busSpeed,
-              (def.stats.pulsePower || 1.0) * relicPowerMult,
+              (def.stats.pulsePower || 1.0) * relicPowerMult * (1 + (lvMult - 1) * 0.45),
               def.stats.heatDelta || 0,
               false,
-              isCryo,
-              isOvc,
+              def.tags.includes('Cryo-Cool'),
+              def.tags.includes('Overclock'),
               def.tags.includes('Ricochet'),
               1
             );
@@ -346,16 +488,16 @@ export class CircuitSimulator {
           }
         }
         if (def.stats.shieldRestore) {
-          shieldRestored += def.stats.shieldRestore * (shdTier >= 1 ? 1.3 : 1.0);
+          shieldRestored += def.stats.shieldRestore * lvMult * (shdTier >= 1 ? 1.3 : 1.0);
         }
       } else {
         this.reactorTimers.set(chip.uid, t);
       }
     }
 
-    // 2. Advance active pulses along gold bus traces & resolve node arrivals
+    // 2. Advance pulses along conductive gold traces & resolve node arrivals
     const nextPulses: CircuitPulse[] = [];
-    const maxPulses = previewMode ? 48 : 84;
+    const maxPulses = previewMode ? 48 : 88;
 
     for (const p of this.pulses) {
       p.progress += p.speed * dt;
@@ -363,7 +505,6 @@ export class CircuitSimulator {
         nextPulses.push(p);
         continue;
       }
-      // Arrived at target cell (toX, toY)
       const node = this.gridMap.get(`${p.toX},${p.toY}`);
       if (!node) continue;
       const def = ITEMS_BY_ID[node.itemId];
@@ -371,26 +512,24 @@ export class CircuitSimulator {
 
       node.lastPulseAt = nowSec;
       node.pulseCount++;
+      const lvMult = chipLevelMult(node.level);
 
-      // Apply heat contribution (mitigated by Cryo synergy)
       const heatFactor = cryoTier === 3 ? 0 : cryoTier >= 1 ? 0.7 : 1.0;
       const nodeHeat = def.stats.heatDelta || 0;
       if (nodeHeat > 0) {
         this.heatLevel = Math.min(100, this.heatLevel + nodeHeat * 0.65 * heatFactor);
       } else if (nodeHeat < 0) {
-        this.heatLevel = Math.max(0, this.heatLevel + nodeHeat * 0.9);
+        this.heatLevel = Math.max(0, this.heatLevel + nodeHeat * 0.9 * lvMult);
       }
-      if (this.heatLevel >= 98 && cryoTier < 3) {
+      if (this.heatLevel >= 99 && !zeroThrottle) {
         this.overheated = true;
-        this.overheatCooldown = 2.2;
+        this.overheatCooldown = 2.0;
       }
 
-      // Apply Shield-Pulse restoration
       if (def.stats.shieldRestore) {
-        shieldRestored += def.stats.shieldRestore * (p.isMega ? 2.2 : 1.0) * (shdTier >= 1 ? 1.3 : 1.0);
+        shieldRestored += def.stats.shieldRestore * lvMult * (p.isMega ? 2.2 : 1.0) * (shdTier >= 1 ? 1.3 : 1.0);
       }
 
-      // Ring-Bus Carrier passive: 3+ hops grants shield & +15% power
       let power = p.power;
       if (this.ship.id === 'ring_carrier' && p.hops >= 3) {
         power *= 1.15;
@@ -402,14 +541,17 @@ export class CircuitSimulator {
       let isOverclock = p.isOverclock || def.logicType === 'overclock_amp';
       let isRicochet = p.isRicochet || def.logicType === 'ricochet_bus';
 
-      // Node Category Handling
+      // Weapon Pod / Escort Satellite Trigger
       if (def.category === 'weapon' || def.category === 'satellite') {
-        // Trigger Weapon Pod / Escort Satellite Volley!
+        const onHardpoint = this.getSlotKind(node.x, node.y) === 'weapon_hardpoint';
+        const hpDmgMult = onHardpoint ? (hardpointAmp ? 1.7 : 1.35) : 1.0;
+        const hpPierce = onHardpoint ? (hardpointAmp ? 2 : 1) : 0;
+
         let shipBonus = 1.0;
-        let extraPierce = relicExtraPierce;
+        let extraPierce = relicExtraPierce + hpPierce;
         if (this.ship.id === 'delta_interceptor' && p.hops <= 3) shipBonus *= 1.12;
         if (this.ship.id === 'rail_barge' && node.y === 0) {
-          shipBonus *= 1.20;
+          shipBonus *= 1.2;
           extraPierce += 2;
         }
         if (this.ship.id === 'solar_skimmer' && def.tags.includes('Solar-Beam')) {
@@ -417,17 +559,21 @@ export class CircuitSimulator {
         }
 
         const extraRicochet =
-          relicExtraRicochet + (ricoTier === 3 ? 4 : ricoTier === 2 ? 2 : ricoTier === 1 ? 1 : 0) + (isRicochet ? 1 : 0);
+          relicExtraRicochet +
+          (ricoTier === 3 ? 4 : ricoTier === 2 ? 2 : ricoTier === 1 ? 1 : 0) +
+          (isRicochet ? 1 : 0);
         const extraCrit = relicExtraCrit + (ovcTier >= 2 ? 0.2 : 0) + (isOverclock ? 0.1 : 0);
 
         weaponFires.push({
           chip: node,
           item: def,
-          power: power * shipBonus,
+          power: power * lvMult * hpDmgMult * shipBonus * redlineMult,
           isMega,
           isCryo,
           isOverclock,
           isRicochet,
+          inRedline: this.inRedline,
+          onHardpoint,
           extraPierce,
           extraRicochet,
           extraCrit,
@@ -437,59 +583,47 @@ export class CircuitSimulator {
         this.recentFireFlash.push({
           x: node.x,
           y: node.y,
-          color: isMega ? '#F59E0B' : isCryo ? '#06B6D4' : '#EA580C',
+          color: isMega ? '#F59E0B' : this.inRedline ? '#FF6B26' : isCryo ? '#22D3EE' : '#FACC15',
           ttl: isMega ? 0.42 : 0.24,
           mega: isMega,
         });
 
-        // Allow attenuated pass-through if another node sits directly ahead (capped at 7 hops)
         if (p.hops < 6 && nextPulses.length < maxPulses) {
-          const outDirs = getWorldOutPorts(def, node.rot);
-          for (const dir of outDirs) {
+          for (const dir of getWorldOutPorts(def, node.rot)) {
             const nx = node.x + DIR_DX[dir];
             const ny = node.y + DIR_DY[dir];
             if ((nx !== p.fromX || ny !== p.fromY) && this.gridMap.has(`${nx},${ny}`)) {
-              this.enqueuePulse(
-                nextPulses,
-                node.x,
-                node.y,
-                nx,
-                ny,
-                busSpeed,
-                power * 0.62,
-                0,
-                false,
-                isCryo,
-                isOverclock,
-                isRicochet,
-                p.hops + 1
-              );
+              this.enqueuePulse(nextPulses, node.x, node.y, nx, ny, busSpeed, power * 0.62, 0, false, isCryo, isOverclock, isRicochet, p.hops + 1);
             }
           }
         }
         continue;
       }
 
-      // Capacitor Bank: accumulates N pulses, then emits 1 colossal Mega-Discharge!
+      // Capacitor Bank: accumulates N pulses -> Mega-Discharge!
       if (def.logicType === 'capacitor_bank') {
-        const needed = Math.max(2, (def.stats.chargeNeeded || 3) - (arcTier === 3 ? 1 : 0));
+        const needed = this.hasBossRelic('br_rapid_cap')
+          ? 2
+          : Math.max(2, (def.stats.chargeNeeded || 3) - (arcTier === 3 ? 1 : 0));
         node.storedCharge = (node.storedCharge || 0) + 1;
         if (node.storedCharge < needed) {
           this.recentFireFlash.push({ x: node.x, y: node.y, color: '#FACC15', ttl: 0.2, mega: false });
-          continue; // Stored! Wait for full charge
+          continue;
         }
         node.storedCharge = 0;
-        const arcMult = arcTier === 3 ? 1.9 : arcTier >= 1 ? 1.35 : 1.0;
+        const arcMult = (arcTier === 3 ? 1.9 : arcTier >= 1 ? 1.35 : 1.0) * (this.hasBossRelic('br_rapid_cap') ? 1.3 : 1.0);
         const twinShipMult = this.ship.id === 'twin_reactor' ? 1.25 : 1.0;
-        power = power * ((def.stats.megaMultiplier || 3.4) + relicMegaBonus) * arcMult * twinShipMult;
+        power = power * ((def.stats.megaMultiplier || 3.4) * lvMult + relicMegaBonus) * arcMult * twinShipMult;
         isMega = true;
         megaDischarges++;
         this.recentFireFlash.push({ x: node.x, y: node.y, color: '#F59E0B', ttl: 0.45, mega: true });
       } else {
-        power *= def.stats.pulsePower || 1.05;
+        const rawP = def.stats.pulsePower || 1.05;
+        const isSplitter = def.logicType === 'splitter_2' || def.logicType === 'splitter_3';
+        const effectiveP = isSplitter && this.hasBossRelic('br_lossless_split') ? Math.max(1.0, rawP) : rawP;
+        power *= effectiveP * (1 + (lvMult - 1) * 0.45);
       }
 
-      // Forward signal along all rotated output ports (prevent trivial 2-cell infinite bounce, cap at 8 hops)
       if (p.hops >= 8 || nextPulses.length >= maxPulses) continue;
 
       const outDirs = getWorldOutPorts(def, node.rot);
@@ -498,41 +632,12 @@ export class CircuitSimulator {
         const ny = node.y + DIR_DY[dir];
         if (nx === p.fromX && ny === p.fromY && outDirs.length > 1) continue;
         if (this.gridMap.has(`${nx},${ny}`)) {
-          this.enqueuePulse(
-            nextPulses,
-            node.x,
-            node.y,
-            nx,
-            ny,
-            busSpeed * (isMega ? 1.25 : 1.0),
-            power,
-            0,
-            isMega,
-            isCryo,
-            isOverclock,
-            isRicochet,
-            p.hops + 1
-          );
+          this.enqueuePulse(nextPulses, node.x, node.y, nx, ny, busSpeed * (isMega ? 1.25 : 1.0), power, 0, isMega, isCryo, isOverclock, isRicochet, p.hops + 1);
           pulsesCreated++;
 
-          // Loopback Echo Relay chance to launch a trailing echo pulse!
-          const echoChance = (def.stats.loopChance || 0) + relicLoopBonus;
+          const echoChance = (def.stats.loopChance || 0) * lvMult + relicLoopBonus;
           if (echoChance > 0 && p.hops < 6 && Math.random() < echoChance && nextPulses.length < maxPulses) {
-            this.enqueuePulse(
-              nextPulses,
-              node.x,
-              node.y,
-              nx,
-              ny,
-              busSpeed * 0.72,
-              power * 0.72,
-              0,
-              false,
-              isCryo,
-              isOverclock,
-              isRicochet,
-              p.hops + 2
-            );
+            this.enqueuePulse(nextPulses, node.x, node.y, nx, ny, busSpeed * 0.72, power * 0.72, 0, false, isCryo, isOverclock, isRicochet, p.hops + 2);
             pulsesCreated++;
           }
         }
@@ -551,39 +656,9 @@ export class CircuitSimulator {
       pulsesCreated,
       megaDischarges,
       heatLevel: this.heatLevel,
+      inRedline: this.inRedline,
       overheated: this.overheated,
     };
-  }
-
-  private spawnPulse(
-    fromX: number,
-    fromY: number,
-    toX: number,
-    toY: number,
-    speed: number,
-    power: number,
-    heat: number,
-    isMega: boolean,
-    isCryo: boolean,
-    isOverclock: boolean,
-    isRicochet: boolean,
-    hops: number
-  ) {
-    this.enqueuePulse(
-      this.pulses,
-      fromX,
-      fromY,
-      toX,
-      toY,
-      speed,
-      power,
-      heat,
-      isMega,
-      isCryo,
-      isOverclock,
-      isRicochet,
-      hops
-    );
   }
 
   private enqueuePulse(
@@ -604,12 +679,12 @@ export class CircuitSimulator {
     const color = isMega
       ? '#F59E0B'
       : isCryo
-        ? '#06B6D4'
+        ? '#22D3EE'
         : isOverclock
           ? '#EA580C'
           : isRicochet
             ? '#6366F1'
-            : '#EAB308';
+            : '#FACC15';
     target.push({
       id: this.nextPulseId++,
       fromX,

@@ -1,23 +1,46 @@
 /**
- * Orbital Foundry: Starship Circuit — 60 FPS Portrait Bullet-Heaven Orbital Combat Engine
+ * Orbital Foundry: Starship Circuit — AAA v3 60 FPS Portrait Orbital Combat Engine
  *
- * Features:
- *  - Dual-Layer Synced Rendering: WebGL2 PBR Normal-Mapped 2.5D Sprites + Additive VFX Canvas2D
- *  - Zero-latency 1-thumb relative drag steering (thumb never occludes craft) + WASD/Arrows
- *  - Live Internal Circuit Simulator drives ALL weapons, Capacitor Mega-Discharges, Shield Pulses,
- *    Escort Micro-Satellites, and Mini Circuit Telemetry Strip in exact engineered rhythms!
- *  - 60-second escalating orbital waves (45s on Wave 1 for snappy pace, 60s standard, Boss on W5/W10)
- *  - 30ms crisp hitstop + camera micro-shake on Boss Core shatter & Mega-Discharges
- *  - Object-pooled projectiles, particles, beams, and magnetic Titanium Scrap / Solar Cell pickups
+ * Upgraded Features (P1 + P2 + P3):
+ *  - Weapon Pod Gimbal Tracking & Recoil Kickback on wing mounts
+ *  - Active Tactical Switch: CAPACITOR SURGE / CRYO VENT (charges per 22 routed pulses;
+ *    unleashes all-weapons mega volley + Cryo EMP projectile wipe + full thermal cooldown!)
+ *  - Multi-Part Destructible Station-Core Bosses: 4 individual orbiting defense pylons /
+ *    mirror petals with separate HP pools that shatter off + Phase 2 Telegraphed Laser Sweeps!
+ *  - Dynamic WebGL2 Point Light emissions from explosions, railgun flashes & mega-discharges
+ *  - Directional Hexagonal Sapphire Shield Impact Lattice + Redline Overdrive Thermal Shimmer
+ *  - Orbit Sector Route Modifiers (`asteroid_belt`, `drone_convoy`, `solar_flare`) live in wave!
+ *  - Boss Relic `br_rico_echo` (every 3 ricochets/pierces injects a free reactor feedback pulse!)
  */
 
 import { ITEMS_BY_ID } from '../data/itemsCatalog';
-import { SHIPS_BY_ID, getAscensionModifier, mulberry32 } from '../data/shipsAndModes';
+import { ORBIT_ROUTES, SHIPS_BY_ID, getAscensionModifier, mulberry32 } from '../data/shipsAndModes';
 import { foleyAudio } from '../services/audioEngine';
 import { nativeBridge } from '../services/nativeBridge';
 import type { ActiveRunState, ItemDef, ThemeMode } from '../types';
 import { CircuitSimulator, type WeaponFireEvent } from './circuitEngine';
-import { pbrRenderer } from './webglRenderer';
+import { pbrRenderer, type DynamicPointLight } from './webglRenderer';
+
+interface BossPylon {
+  active: boolean;
+  angleOffset: number;
+  orbitDist: number;
+  hp: number;
+  maxHp: number;
+  flash: number;
+  x: number;
+  y: number;
+}
+
+interface BossTelegraph {
+  x1: number;
+  y1: number;
+  angle: number;
+  charge: number;     // 0..0.85s telegraph warning, then fires for 0.45s
+  maxCharge: number;
+  firing: boolean;
+  fireTtl: number;
+}
 
 interface EnemyEntity {
   active: boolean;
@@ -40,6 +63,8 @@ interface EnemyEntity {
   phaseTimer: number;
   isBoss: boolean;
   scrapValue: number;
+  pylons?: BossPylon[];
+  laserCd?: number;
 }
 
 interface Projectile {
@@ -73,24 +98,14 @@ interface BeamEffect {
   jagged?: boolean;
 }
 
-interface FloatingTick {
-  x: number;
-  y: number;
-  text: string;
-  color: string;
-  big: boolean;
-  life: number;
-  maxLife: number;
-}
-
 interface Particle {
   x: number;
   y: number;
   vx: number;
   vy: number;
   size: number;
-  vfxCol: number; // 0..3 in atlas_vfx.png
-  vfxRow: number; // 0..3
+  vfxCol: number;
+  vfxRow: number;
   rot: number;
   spin: number;
   life: number;
@@ -110,6 +125,16 @@ interface Pickup {
   life: number;
 }
 
+interface FloatingTick {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  big: boolean;
+  life: number;
+  maxLife: number;
+}
+
 interface EscortSat {
   angle: number;
   orbitRadius: number;
@@ -119,12 +144,24 @@ interface EscortSat {
   y: number;
 }
 
+interface ActiveLightPulse {
+  x: number;
+  y: number;
+  radius: number;
+  r: number;
+  g: number;
+  b: number;
+  ttl: number;
+  maxTtl: number;
+}
+
 export interface CombatHudSnapshot {
   hull: number;
   maxHull: number;
   shield: number;
   maxShield: number;
   heat: number;
+  inRedline: boolean;
   overheated: boolean;
   scrap: number;
   solarCells: number;
@@ -133,7 +170,11 @@ export interface CombatHudSnapshot {
   wave: number;
   bossName: string | null;
   bossHpRatio: number;
+  bossPylonsLeft: number;
   pulsesPerSec: number;
+  surgeChargePct: number;   // 0..100 for Active SURGE/VENT tactical button
+  routeTag: string;
+  solarFlareActive: boolean;
   shieldRebootReady: boolean;
 }
 
@@ -177,7 +218,6 @@ export class OrbitalCombatEngine {
   private hitstopTimer = 0;
   private shakeTimer = 0;
   private shakeMag = 0;
-  private bgScroll = 0;
 
   // Player state
   private px = 195;
@@ -191,11 +231,22 @@ export class OrbitalCombatEngine {
   private maxShield = 50;
   private invulnTimer = 0;
   private playerFlash = 0;
+  private shieldImpactTimer = 0;
+  private shieldImpactAngle = -Math.PI * 0.5;
   private moveSpeed = 310;
   private pickupRange = 95;
   private scrapBonusMult = 1.0;
 
-  // Input state (relative 1-thumb drag + keyboard)
+  // Active Tactical Switch (SURGE / CRYO VENT)
+  private surgeCharge = 0; // 0..22 pulses
+  private readonly surgeRequired = 22;
+  private ricoEchoCounter = 0;
+
+  // Solar Flare periodic orbital weather event
+  private solarFlareTimer = 0;
+  private solarFlareActive = false;
+
+  // Input state
   private pointerActive = false;
   private pointerId = -1;
   private lastPointerX = 0;
@@ -203,8 +254,14 @@ export class OrbitalCombatEngine {
   private keys = new Set<string>();
   private rcsPuffCd = 0;
 
-  // Mounted visual pods on craft wings
-  private mountedPods: Array<{ spriteKey: string; ox: number; oy: number }> = [];
+  // Mounted wing weapon pods with live gimbal angle & recoil kickback!
+  private mountedPods: Array<{
+    spriteKey: string;
+    ox: number;
+    oy: number;
+    aimRot: number;
+    recoil: number;
+  }> = [];
   private escorts: EscortSat[] = [];
 
   // Wave & entity pools
@@ -217,11 +274,13 @@ export class OrbitalCombatEngine {
   private enemies: EnemyEntity[] = [];
   private projectiles: Projectile[] = [];
   private beams: BeamEffect[] = [];
+  private telegraphs: BossTelegraph[] = [];
   private particles: Particle[] = [];
   private pickups: Pickup[] = [];
   private ticks: FloatingTick[] = [];
+  private lightPulses: ActiveLightPulse[] = [];
 
-  // Telemetry counters for this wave
+  // Telemetry counters
   private scrapEarned = 0;
   private solarCellsEarned = 0;
   private enemiesDefeated = 0;
@@ -232,7 +291,6 @@ export class OrbitalCombatEngine {
   private hudEmitAccum = 0;
   private railShotCounter = 0;
 
-  // Bound event listeners for clean teardown
   private boundResize: () => void;
   private boundKeyDown: (e: KeyboardEvent) => void;
   private boundKeyUp: (e: KeyboardEvent) => void;
@@ -269,25 +327,25 @@ export class OrbitalCombatEngine {
       opts.run.shipId,
       opts.run.placedChips,
       opts.run.relicIds,
-      opts.hangarUpgrades.reactorOutput
+      opts.hangarUpgrades.reactorOutput,
+      opts.run.bossRelicIds || []
     );
 
     const ship = SHIPS_BY_ID[opts.run.shipId] || SHIPS_BY_ID.delta_interceptor;
     const sum = this.circuit.summary;
+    const route = ORBIT_ROUTES[opts.run.selectedRoute || 'standard'];
     this.maxHull = ship.baseHull + sum.totalMaxHullBonus + opts.hangarUpgrades.hullPlating * 18;
     this.maxShield = ship.baseShield + sum.totalMaxShieldBonus;
     this.hull = Math.min(this.maxHull, opts.run.hull > 0 ? opts.run.hull : this.maxHull);
-    this.shield = this.maxShield; // Shields recharge fully before each wave sortie!
+    this.shield = this.maxShield;
     this.moveSpeed = 305 * ship.baseSpeed * (1 + sum.moveSpeedBonusPct / 100);
     this.pickupRange = (96 + opts.hangarUpgrades.scrapMagnet * 16) * (1 + sum.pickupRangeBonusPct / 100);
     const asc = getAscensionModifier(opts.run.ascension);
-    this.scrapBonusMult = 1 + (sum.scrapBonusPct + asc.titaniumBonusPct) / 100;
+    this.scrapBonusMult = 1 + (sum.scrapBonusPct + asc.titaniumBonusPct + route.scrapBonusPct) / 100;
 
-    // 60-second escalating orbital waves (Wave 1 slightly snappier at 45s; Boss waves last until boss shatter!)
     const isBossWave = opts.run.wave % 5 === 0;
-    this.waveDuration = isBossWave ? 75 : opts.run.wave === 1 ? 45 : 60;
+    this.waveDuration = isBossWave ? 80 : opts.run.wave === 1 ? 45 : 60;
 
-    // Populate external mounted weapon pod visuals bolted to craft hardpoints
     const podOffsets = [
       { ox: -22, oy: -4 },
       { ox: 22, oy: -4 },
@@ -306,11 +364,10 @@ export class OrbitalCombatEngine {
               : def.weaponType === 'plasma_torch' || def.weaponType === 'arc_emitter'
                 ? 'pod_plasma_torch'
                 : 'pod_railgun';
-        this.mountedPods.push({ spriteKey: key, ...podOffsets[pIdx++] });
+        this.mountedPods.push({ spriteKey: key, ...podOffsets[pIdx++], aimRot: 0, recoil: 0 });
       }
     }
 
-    // Spawn autonomous escort micro-satellites around the vessel
     let totalSats = 0;
     for (const satGroup of sum.escortSatellites) {
       for (let i = 0; i < satGroup.count && totalSats < 6; i++) {
@@ -326,12 +383,15 @@ export class OrbitalCombatEngine {
       }
     }
 
-    // Attach WebGL2 PBR renderer
     pbrRenderer.attachCanvas(this.glCanvas);
 
-    // Bind input & resize listeners
     this.boundResize = () => this.resize();
-    this.boundKeyDown = (e) => this.keys.add(e.code);
+    this.boundKeyDown = (e) => {
+      this.keys.add(e.code);
+      if (e.code === 'Space' && this.surgeCharge >= this.surgeRequired) {
+        this.triggerTacticalSurgeVent();
+      }
+    };
     this.boundKeyUp = (e) => this.keys.delete(e.code);
     this.boundPtrDown = (e) => this.handlePointerDown(e);
     this.boundPtrMove = (e) => this.handlePointerMove(e);
@@ -359,17 +419,46 @@ export class OrbitalCombatEngine {
     if (!p) this.lastTs = performance.now();
   }
 
-  /** Triggered by 1x/run opt-in Rewarded Ad Emergency Shield Reboot! */
+  /** Active 1-tap Tactical Switch: Unleashes Mega Capacitor Volley + Cryo EMP Thermal Vent! */
+  triggerTacticalSurgeVent(): boolean {
+    if (this.surgeCharge < this.surgeRequired || !this.running || this.paused) return false;
+    this.surgeCharge = 0;
+    const events = this.circuit.triggerThermalVentAndSurge();
+    for (const ev of events) {
+      this.executeWeaponFire(ev);
+    }
+    // Clear hostile bullets inside a 260px Cryo EMP radius & chill nearby foes
+    for (const pr of this.projectiles) {
+      if (!pr.friendly && Math.hypot(pr.x - this.px, pr.y - this.py) < 280) {
+        pr.active = false;
+        this.spawnVfx(pr.x, pr.y, 3, 3, 28, 0.18);
+      }
+    }
+    for (const e of this.enemies) {
+      if (e.active && Math.hypot(e.x - this.px, e.y - this.py) < 260) {
+        this.damageEnemy(e, 34, true, true);
+      }
+    }
+    this.spawnVfx(this.px, this.py, 2, 3, 260, 0.48);
+    this.emitDynamicLight(this.px, this.py, 320, 0.3, 0.88, 1.0, 0.45);
+    this.shakeTimer = 0.24;
+    this.shakeMag = 7.5;
+    foleyAudio.playCryoVent();
+    nativeBridge.haptic('heavy');
+    this.emitHud();
+    return true;
+  }
+
   triggerEmergencyShieldReboot() {
     this.run.shieldRebootUsed = true;
     this.shield = this.maxShield;
     this.hull = Math.min(this.maxHull, Math.max(this.hull, Math.round(this.maxHull * 0.45)));
     this.invulnTimer = 2.6;
-    // Clear hostile bullets nearby in a sapphire EMP pulse
     for (const pr of this.projectiles) {
       if (!pr.friendly) pr.active = false;
     }
-    this.spawnVfx(this.px, this.py, 2, 3, 180, 0.55);
+    this.spawnVfx(this.px, this.py, 2, 3, 195, 0.55);
+    this.emitDynamicLight(this.px, this.py, 280, 0.25, 0.78, 1.0, 0.42);
     foleyAudio.playMegaCapacitor();
     nativeBridge.haptic('heavy');
     this.emitHud();
@@ -384,9 +473,7 @@ export class OrbitalCombatEngine {
       if (!this.running) return;
       const rawDt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
       this.lastTs = ts;
-      if (!this.paused) {
-        this.update(rawDt);
-      }
+      if (!this.paused) this.update(rawDt);
       this.render();
       this.rafId = requestAnimationFrame(loop);
     };
@@ -437,7 +524,6 @@ export class OrbitalCombatEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    // 1.15x crisp 1-thumb responsiveness
     this.px = Math.max(28, Math.min(this.width - 28, this.px + dx * 1.18));
     this.py = Math.max(88, Math.min(this.height - 68, this.py + dy * 1.18));
     this.pvx = dx * 28;
@@ -453,6 +539,11 @@ export class OrbitalCombatEngine {
       this.pointerActive = false;
       this.pointerId = -1;
     }
+  }
+
+  private emitDynamicLight(x: number, y: number, radius: number, r: number, g: number, b: number, ttl: number) {
+    if (this.lightPulses.length >= 6) this.lightPulses.shift();
+    this.lightPulses.push({ x, y, radius, r, g, b, ttl, maxTtl: ttl });
   }
 
   private spawnRcsPuff(side: number) {
@@ -493,7 +584,7 @@ export class OrbitalCombatEngine {
   private spawnDebrisBurst(x: number, y: number, count: number, color: string, isBoss = false) {
     for (let i = 0; i < count && this.particles.length < 240; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = (isBoss ? 110 : 65) + Math.random() * (isBoss ? 220 : 135);
+      const spd = (isBoss ? 115 : 65) + Math.random() * (isBoss ? 230 : 135);
       this.particles.push({
         x,
         y,
@@ -510,11 +601,11 @@ export class OrbitalCombatEngine {
         color,
       });
     }
-    this.spawnVfx(x, y, isBoss ? 1 : 0, 3, isBoss ? 165 : 64, isBoss ? 0.52 : 0.26);
+    this.spawnVfx(x, y, isBoss ? 1 : 0, 3, isBoss ? 175 : 64, isBoss ? 0.52 : 0.26);
+    this.emitDynamicLight(x, y, isBoss ? 340 : 185, 1.0, 0.52, 0.14, isBoss ? 0.48 : 0.22);
   }
 
   private update(dt: number) {
-    // 30ms crisp boss shatter / mega hitstop
     if (this.hitstopTimer > 0) {
       this.hitstopTimer -= dt;
       return;
@@ -522,13 +613,23 @@ export class OrbitalCombatEngine {
 
     this.simTime += dt;
     this.waveElapsed += dt;
-    this.bgScroll = (this.bgScroll + dt * 42) % this.height;
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.playerFlash > 0) this.playerFlash = Math.max(0, this.playerFlash - dt * 5);
+    if (this.shieldImpactTimer > 0) this.shieldImpactTimer = Math.max(0, this.shieldImpactTimer - dt * 2.8);
     if (this.rcsPuffCd > 0) this.rcsPuffCd -= dt;
     if (this.shakeTimer > 0) this.shakeTimer -= dt;
 
-    // Keyboard movement support alongside 1-thumb drag
+    // Periodic Solar Flare Orbit Sector Event
+    const route = ORBIT_ROUTES[this.run.selectedRoute || 'standard'];
+    if (route.solarBoost) {
+      this.solarFlareTimer += dt;
+      const cycle = this.solarFlareTimer % 18;
+      this.solarFlareActive = cycle >= 4 && cycle <= 14;
+    } else {
+      this.solarFlareActive = false;
+    }
+
+    // Keyboard movement alongside 1-thumb drag
     let kx = 0;
     let ky = 0;
     if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) kx -= 1;
@@ -550,11 +651,19 @@ export class OrbitalCombatEngine {
       this.pvy *= 0.82;
     }
 
-    // Crisp aerodynamic/attitude bank lean
     const targetBank = Math.max(-0.24, Math.min(0.24, this.pvx * 0.00085));
     this.bankAngle += (targetBank - this.bankAngle) * Math.min(1, dt * 14);
 
-    // Subtle main engine plume ticks
+    // Update wing weapon pod gimbal tracking & recoil spring recovery!
+    const nearestForGimbal = this.findNearestEnemy(this.px, this.py, 520);
+    for (const pod of this.mountedPods) {
+      pod.recoil = Math.max(0, pod.recoil - dt * 26);
+      const wantRot = nearestForGimbal
+        ? Math.max(-0.55, Math.min(0.55, Math.atan2(nearestForGimbal.y - this.py, nearestForGimbal.x - this.px) + Math.PI * 0.5))
+        : this.bankAngle;
+      pod.aimRot += (wantRot - pod.aimRot) * Math.min(1, dt * 12);
+    }
+
     if (Math.random() < dt * 26) {
       this.particles.push({
         x: this.px + (Math.random() - 0.5) * 14,
@@ -572,36 +681,35 @@ export class OrbitalCombatEngine {
       });
     }
 
-    // =========================================================================
-    // 1. STEP LIVE INTERNAL CIRCUIT ENGINE!
-    // =========================================================================
+    // 1. STEP LIVE INTERNAL CIRCUIT ENGINE
     const circRes = this.circuit.step(dt, this.simTime, false);
     this.pulsesRouted += circRes.pulsesCreated;
     this.megaDischarges += circRes.megaDischarges;
+    this.surgeCharge = Math.min(this.surgeRequired, this.surgeCharge + circRes.pulsesCreated);
+
     if (circRes.megaDischarges > 0) {
       foleyAudio.playMegaCapacitor();
       nativeBridge.haptic('medium');
+      this.emitDynamicLight(this.px, this.py - 18, 220, 1.0, 0.78, 0.18, 0.25);
     }
 
-    // Shield-Pulse restoration + Tier 2 Full-Shield Shockwave
+    const solarShdMult = this.solarFlareActive ? 2.0 : 1.0;
     if (circRes.shieldRestored > 0) {
       const wasFull = this.shield >= this.maxShield - 0.5;
-      this.shield = Math.min(this.maxShield, this.shield + circRes.shieldRestored);
+      this.shield = Math.min(this.maxShield, this.shield + circRes.shieldRestored * solarShdMult);
       if (wasFull && this.circuit.getSynergyTier('Shield-Pulse') >= 2 && Math.random() < 0.35) {
         this.triggerShieldPulseWave();
       }
     }
 
-    // Fire every Weapon Pod & Escort Satellite triggered by arriving gold pulses!
     for (const ev of circRes.weaponFires) {
       this.executeWeaponFire(ev);
     }
 
-    // =========================================================================
-    // 2. AUTONOMOUS ESCORT MICRO-SATELLITES ORBIT & ENGAGE
-    // =========================================================================
+    // 2. AUTONOMOUS ESCORT MICRO-SATELLITES
     const droneTier = this.circuit.getSynergyTier('Drone-Swarm');
-    const satRateMult = (this.run.shipId === 'drone_hive' ? 1.3 : 1.0) * (droneTier >= 1 ? 1.25 : 1.0);
+    const satBossRelic = this.circuit.hasBossRelic('br_escort_overdrive') ? 1.4 : 1.0;
+    const satRateMult = (this.run.shipId === 'drone_hive' ? 1.3 : 1.0) * (droneTier >= 1 ? 1.25 : 1.0) * satBossRelic;
     const satDmgMult = droneTier === 3 ? 1.65 : 1.0;
     for (const sat of this.escorts) {
       sat.angle += dt * 1.65;
@@ -610,7 +718,7 @@ export class OrbitalCombatEngine {
       sat.fireCd -= dt * satRateMult;
       if (sat.fireCd <= 0 && this.enemies.length > 0) {
         sat.fireCd = 0.72;
-        const target = this.findNearestEnemy(sat.x, sat.y, 380);
+        const target = this.findNearestEnemy(sat.x, sat.y, 400);
         if (target) {
           const ang = Math.atan2(target.y - sat.y, target.x - sat.x);
           this.spawnFriendlyProjectile(
@@ -629,11 +737,9 @@ export class OrbitalCombatEngine {
       }
     }
 
-    // =========================================================================
-    // 3. WAVE SPAWNER & BOSS ENCOUNTER DIRECTOR
-    // =========================================================================
+    // 3. WAVE DIRECTOR & MULTI-PART BOSS SPAWNER
     const isBossWave = this.run.wave % 5 === 0;
-    if (isBossWave && !this.bossSpawned && this.waveElapsed >= 2.2) {
+    if (isBossWave && !this.bossSpawned && this.waveElapsed >= 2.0) {
       this.spawnStationBoss();
     }
 
@@ -641,26 +747,23 @@ export class OrbitalCombatEngine {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0 && (!isBossWave || !this.bossDefeatedInWave)) {
       const wavePressure = 1 + (this.run.wave - 1) * 0.14;
-      const baseInterval = isBossWave ? 2.4 : Math.max(0.42, 1.32 / (wavePressure * asc.spawnRateMult));
+      const baseInterval = isBossWave ? 2.6 : Math.max(0.42, 1.32 / (wavePressure * asc.spawnRateMult));
       this.spawnTimer = baseInterval;
       this.spawnWaveUnit();
     }
 
-    // =========================================================================
-    // 4. UPDATE ENEMIES, PROJECTILES, BEAMS, PICKUPS & PARTICLES
-    // =========================================================================
+    // 4. UPDATE ALL ENTITIES
     this.updateEnemies(dt);
+    this.updateBossTelegraphs(dt);
     this.updateProjectiles(dt);
     this.updatePickups(dt);
-    this.updateBeamsAndParticles(dt);
+    this.updateEffects(dt);
 
-    // Check Wave Victory / Boss Defeat
     if (isBossWave && this.bossSpawned && this.bossDefeatedInWave && !this.enemies.some((e) => e.isBoss)) {
       this.finishWave(this.run.mode === 'orbit_campaign' && this.run.wave >= this.run.maxWaves ? 'victory' : 'wave_cleared');
       return;
     }
     if (!isBossWave && this.waveElapsed >= this.waveDuration) {
-      // Sweep remaining minor debris cleanly and advance to Circuit Wiring Bay!
       this.finishWave(this.run.mode === 'orbit_campaign' && this.run.wave >= this.run.maxWaves ? 'victory' : 'wave_cleared');
       return;
     }
@@ -681,14 +784,18 @@ export class OrbitalCombatEngine {
     const ricochet = (def.stats.ricochet || 0) + ev.extraRicochet;
     const count = (def.stats.projectileCount || 1) + (ev.isMega && def.weaponType === 'flak_cannon' ? 3 : 0);
 
-    // Synergy damage multipliers
+    // Kick back a mounted wing pod visually!
+    if (this.mountedPods.length > 0) {
+      const pod = this.mountedPods[Math.abs(ev.chip.x + ev.chip.y) % this.mountedPods.length];
+      pod.recoil = ev.isMega ? 6.5 : 4.0;
+    }
+
     const rlkTier = this.circuit.getSynergyTier('Rail-Kinetic');
     const slrTier = this.circuit.getSynergyTier('Solar-Beam');
     const arcTier = this.circuit.getSynergyTier('Arc-Capacitor');
     const rlkMult = rlkTier === 3 ? 1.75 : rlkTier === 2 ? 1.4 : rlkTier === 1 ? 1.18 : 1.0;
-    const slrMult = slrTier === 3 ? 1.85 : slrTier === 2 ? 1.48 : slrTier === 1 ? 1.22 : 1.0;
+    const slrMult = (slrTier === 3 ? 1.85 : slrTier === 2 ? 1.48 : slrTier === 1 ? 1.22 : 1.0) * (this.solarFlareActive ? 2.0 : 1.0);
 
-    // Slight wing offset based on chip x column on circuit grid
     const muzzleX = this.px + (ev.chip.x - 2) * 11;
     const muzzleY = this.py - 28;
     const target = this.findNearestEnemy(muzzleX, muzzleY, 560);
@@ -697,6 +804,7 @@ export class OrbitalCombatEngine {
     if (def.weaponType === 'solar_mirror') {
       foleyAudio.playSolarBeam(ev.isMega);
       const dmg = finalDmg * slrMult;
+      this.emitDynamicLight(muzzleX, muzzleY, 160, 1.0, 0.85, 0.25, 0.14);
       for (let i = 0; i < count; i++) {
         const spread = (i - (count - 1) * 0.5) * 0.14;
         this.fireSolarBeam(muzzleX, muzzleY, baseAngle + spread, dmg, ev.isMega, ev.isCryo, slrTier >= 2);
@@ -706,6 +814,7 @@ export class OrbitalCombatEngine {
 
     if (def.weaponType === 'arc_emitter') {
       foleyAudio.playRailgun(ev.isMega);
+      this.emitDynamicLight(muzzleX, muzzleY, 190, 1.0, 0.82, 0.22, 0.18);
       this.fireArcChain(muzzleX, muzzleY, finalDmg, ev.isMega, ev.isCryo, 2 + ricochet + (arcTier >= 2 ? 3 : 0));
       return;
     }
@@ -716,18 +825,7 @@ export class OrbitalCombatEngine {
       for (let i = 0; i < count; i++) {
         const spread = (i - (count - 1) * 0.5) * 0.16 + (Math.random() - 0.5) * 0.05;
         const a = baseAngle + spread;
-        this.spawnFriendlyProjectile(
-          muzzleX,
-          muzzleY,
-          Math.cos(a) * 580,
-          Math.sin(a) * 580,
-          dmg,
-          pierce,
-          ricochet,
-          ev.isMega,
-          ev.isCryo,
-          'flak'
-        );
+        this.spawnFriendlyProjectile(muzzleX, muzzleY, Math.cos(a) * 580, Math.sin(a) * 580, dmg, pierce, ricochet, ev.isMega, ev.isCryo, 'flak');
       }
       this.spawnVfx(muzzleX, muzzleY, 0, 1, ev.isMega ? 52 : 28, 0.14);
       return;
@@ -739,24 +837,12 @@ export class OrbitalCombatEngine {
       for (let i = 0; i < count; i++) {
         const spread = (i - (count - 1) * 0.5) * 0.12;
         const a = baseAngle + spread;
-        this.spawnFriendlyProjectile(
-          muzzleX,
-          muzzleY,
-          Math.cos(a) * 510,
-          Math.sin(a) * 510,
-          dmg,
-          pierce + 1,
-          ricochet,
-          ev.isMega,
-          ev.isCryo,
-          'plasma'
-        );
+        this.spawnFriendlyProjectile(muzzleX, muzzleY, Math.cos(a) * 510, Math.sin(a) * 510, dmg, pierce + 1, ricochet, ev.isMega, ev.isCryo, 'plasma');
       }
       this.spawnVfx(muzzleX, muzzleY, 1, 2, ev.isMega ? 56 : 30, 0.16);
       return;
     }
 
-    // Default: Hyper-Velocity Electromagnetic Railgun (plus Drone-Swarm synced shots)
     foleyAudio.playRailgun(ev.isMega);
     this.railShotCounter++;
     const hyperBurst = rlkTier === 3 && this.railShotCounter % 4 === 0;
@@ -778,18 +864,11 @@ export class OrbitalCombatEngine {
       );
     }
     this.spawnVfx(muzzleX, muzzleY, ev.isMega ? 2 : 1, 1, ev.isMega ? 62 : 34, 0.16);
+    this.emitDynamicLight(muzzleX, muzzleY, 150, 0.32, 0.86, 1.0, 0.12);
   }
 
-  private fireSolarBeam(
-    sx: number,
-    sy: number,
-    angle: number,
-    damage: number,
-    isMega: boolean,
-    isCryo: boolean,
-    refract: boolean
-  ) {
-    const len = 620;
+  private fireSolarBeam(sx: number, sy: number, angle: number, damage: number, isMega: boolean, isCryo: boolean, refract: boolean) {
+    const len = 640;
     const ex = sx + Math.cos(angle) * len;
     const ey = sy + Math.sin(angle) * len;
     const beamWidth = isMega ? 14 : 6.5;
@@ -804,18 +883,24 @@ export class OrbitalCombatEngine {
       maxTtl: isMega ? 0.24 : 0.15,
     });
 
-    // Line-circle hit check against enemies
     const dx = ex - sx;
     const dy = ey - sy;
     const lenSq = dx * dx + dy * dy;
     let firstHit: EnemyEntity | null = null;
     for (const e of this.enemies) {
       if (!e.active) continue;
+      // Also check boss destructible pylons!
+      if (e.pylons) {
+        for (const py of e.pylons) {
+          if (!py.active) continue;
+          const t = Math.max(0, Math.min(1, ((py.x - sx) * dx + (py.y - sy) * dy) / lenSq));
+          if (Math.hypot(py.x - (sx + t * dx), py.y - (sy + t * dy)) <= 22 + beamWidth) {
+            this.damageBossPylon(e, py, damage, isMega);
+          }
+        }
+      }
       const t = Math.max(0, Math.min(1, ((e.x - sx) * dx + (e.y - sy) * dy) / lenSq));
-      const cx = sx + t * dx;
-      const cy = sy + t * dy;
-      const dist = Math.hypot(e.x - cx, e.y - cy);
-      if (dist <= e.radius + beamWidth * 0.8) {
+      if (Math.hypot(e.x - (sx + t * dx), e.y - (sy + t * dy)) <= e.radius + beamWidth * 0.8) {
         this.damageEnemy(e, damage, isCryo, isMega);
         if (!firstHit) firstHit = e;
       }
@@ -823,16 +908,7 @@ export class OrbitalCombatEngine {
     if (refract && firstHit) {
       const near = this.findNearestEnemy(firstHit.x, firstHit.y, 190, firstHit.id);
       if (near) {
-        this.beams.push({
-          x1: firstHit.x,
-          y1: firstHit.y,
-          x2: near.x,
-          y2: near.y,
-          color: '#F59E0B',
-          width: 4.5,
-          ttl: 0.16,
-          maxTtl: 0.16,
-        });
+        this.beams.push({ x1: firstHit.x, y1: firstHit.y, x2: near.x, y2: near.y, color: '#F59E0B', width: 4.5, ttl: 0.16, maxTtl: 0.16 });
         this.damageEnemy(near, damage * 0.65, isCryo, false);
       }
     }
@@ -920,7 +996,8 @@ export class OrbitalCombatEngine {
 
   private spawnWaveUnit() {
     const asc = getAscensionModifier(this.run.ascension);
-    const waveScale = (1 + (this.run.wave - 1) * 0.24) * asc.enemyHpMult;
+    const routeId = this.run.selectedRoute || 'standard';
+    const waveScale = (1 + (this.run.wave - 1) * 0.24) * asc.enemyHpMult * (routeId === 'drone_convoy' ? 1.15 : 1.0);
     const spdScale = asc.enemySpeedMult;
     const roll = this.rng();
 
@@ -931,28 +1008,29 @@ export class OrbitalCombatEngine {
     let speed = 78 * spdScale;
     let scrapValue = 4;
 
-    if (roll < 0.26) {
+    const astCut = routeId === 'asteroid_belt' ? 0.50 : 0.26;
+    if (roll < astCut) {
       kind = 'asteroid';
       spriteKey = `asteroid_${1 + Math.floor(this.rng() * 3)}`;
       radius = 23 + this.rng() * 10;
       hp = 46 * waveScale;
       speed = (58 + this.rng() * 38) * spdScale;
-      scrapValue = 5;
-    } else if (roll < 0.34) {
+      scrapValue = 6;
+    } else if (roll < astCut + 0.08) {
       kind = 'debris';
       spriteKey = 'debris_panel';
       radius = 21;
       hp = 26 * waveScale;
       speed = 70 * spdScale;
       scrapValue = 4;
-    } else if (roll < 0.62) {
+    } else if (roll < 0.66) {
       kind = 'probe';
       spriteKey = 'enemy_probe_scout';
       radius = 20;
       hp = 34 * waveScale;
       speed = 84 * spdScale;
       scrapValue = 5;
-    } else if (roll < 0.80 && this.run.wave >= 2) {
+    } else if (roll < 0.82 && this.run.wave >= 2) {
       kind = 'drone';
       spriteKey = 'enemy_drone_interceptor';
       radius = 21;
@@ -966,7 +1044,7 @@ export class OrbitalCombatEngine {
       hp = 68 * waveScale;
       speed = 55 * spdScale;
       scrapValue = 8;
-    } else if (this.run.wave >= 4) {
+    } else if (this.run.wave >= 4 || routeId === 'drone_convoy') {
       kind = 'mortar';
       spriteKey = 'enemy_mortar_barge';
       radius = 28;
@@ -1005,6 +1083,18 @@ export class OrbitalCombatEngine {
     const isHelios = this.run.wave % 10 === 0;
     const asc = getAscensionModifier(this.run.ascension);
     const hp = (isHelios ? 1850 : 1250) * (1 + (this.run.wave - 5) * 0.18) * asc.enemyHpMult;
+    const pylonHp = Math.round(hp * 0.20);
+    const pylons: BossPylon[] = [0, 1, 2, 3].map((i) => ({
+      active: true,
+      angleOffset: (i * Math.PI) / 2,
+      orbitDist: 64,
+      hp: pylonHp,
+      maxHp: pylonHp,
+      flash: 0,
+      x: this.width * 0.5,
+      y: -110,
+    }));
+
     this.enemies.push({
       active: true,
       id: this.nextEnemyId++,
@@ -1016,19 +1106,94 @@ export class OrbitalCombatEngine {
       vy: 42,
       rot: 0,
       spin: 0.36,
-      radius: 74,
+      radius: 68,
       hp,
       maxHp: hp,
       shield: hp * 0.15,
-      fireCd: 1.5,
+      fireCd: 1.6,
+      laserCd: 4.5,
       flash: 0,
       chillTimer: 0,
       phaseTimer: 0,
       isBoss: true,
       scrapValue: 55,
+      pylons,
     });
     foleyAudio.playExplosion(false);
     this.emitHud();
+  }
+
+  private damageBossPylon(boss: EnemyEntity, py: BossPylon, dmg: number, isMega: boolean) {
+    if (!py.active) return;
+    py.hp -= dmg;
+    py.flash = 1;
+    // Partial kinetic transfer to station core
+    boss.hp = Math.max(1, boss.hp - dmg * 0.35);
+    if (this.ticks.length < 28) {
+      this.ticks.push({
+        x: py.x,
+        y: py.y - 12,
+        text: `${Math.round(dmg)}`,
+        color: isMega ? '#FDE047' : '#FB923C',
+        big: isMega,
+        life: 0.45,
+        maxLife: 0.45,
+      });
+    }
+    if (py.hp <= 0) {
+      py.active = false;
+      this.hitstopTimer = 0.025;
+      this.shakeTimer = 0.28;
+      this.shakeMag = 8;
+      foleyAudio.playExplosion(true);
+      nativeBridge.haptic('heavy');
+      this.spawnDebrisBurst(py.x, py.y, 18, '#F59E0B', false);
+      // Drop bonus scrap burst from shattered pylon!
+      for (let k = 0; k < 4; k++) {
+        const a = Math.random() * Math.PI * 2;
+        this.pickups.push({
+          x: py.x,
+          y: py.y,
+          vx: Math.cos(a) * 65,
+          vy: Math.sin(a) * 65,
+          kind: 'titanium',
+          value: 5,
+          rot: 0,
+          life: 14,
+        });
+      }
+      this.emitHud();
+    }
+  }
+
+  private updateBossTelegraphs(dt: number) {
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      const tg = this.telegraphs[i];
+      if (!tg.firing) {
+        tg.charge += dt;
+        if (tg.charge >= tg.maxCharge) {
+          tg.firing = true;
+          tg.fireTtl = 0.48;
+          foleyAudio.playSolarBeam(true);
+          this.shakeTimer = 0.16;
+          this.shakeMag = 5;
+        }
+      } else {
+        tg.fireTtl -= dt;
+        // Sweeping beam hit check against player core
+        const ex = tg.x1 + Math.cos(tg.angle) * 760;
+        const ey = tg.y1 + Math.sin(tg.angle) * 760;
+        const dx = ex - tg.x1;
+        const dy = ey - tg.y1;
+        const t = Math.max(0, Math.min(1, ((this.px - tg.x1) * dx + (this.py - tg.y1) * dy) / (dx * dx + dy * dy)));
+        if (Math.hypot(this.px - (tg.x1 + t * dx), this.py - (tg.y1 + t * dy)) < 18) {
+          this.applyPlayerDamage(18, Math.atan2(tg.y1 - this.py, tg.x1 - this.px));
+        }
+        if (tg.fireTtl <= 0) {
+          this.telegraphs.splice(i, 1);
+        }
+      }
+    }
   }
 
   private updateEnemies(dt: number) {
@@ -1047,7 +1212,6 @@ export class OrbitalCombatEngine {
       e.rot += e.spin * dt * chillFactor;
 
       if (e.isBoss) {
-        // Boss descends to orbital hover lane then sweeps side-to-side firing patterned radial volleys
         if (e.y < 148) {
           e.y += e.vy * dt;
         } else {
@@ -1055,10 +1219,25 @@ export class OrbitalCombatEngine {
           if (e.x < 94 || e.x > this.width - 94) e.vx *= -1;
           e.y = 148 + Math.sin(e.phaseTimer * 1.1) * 18;
         }
+
+        // Sync destructible radial defense pylons around Boss frame
+        let activePylons = 0;
+        if (e.pylons) {
+          for (const py of e.pylons) {
+            if (!py.active) continue;
+            activePylons++;
+            if (py.flash > 0) py.flash = Math.max(0, py.flash - dt * 6);
+            const a = e.rot + py.angleOffset;
+            py.x = e.x + Math.cos(a) * py.orbitDist;
+            py.y = e.y + Math.sin(a) * py.orbitDist;
+          }
+        }
+
+        // Radial volley cadence scales with remaining pylons; Phase 2 (<=2 pylons) unlocks Telegraphed Laser Sweeps!
         e.fireCd -= dt * chillFactor;
         if (e.fireCd <= 0) {
-          e.fireCd = e.kind === 'boss_helios' ? 1.35 : 1.55;
-          const spokes = e.kind === 'boss_helios' ? 10 : 8;
+          e.fireCd = e.kind === 'boss_helios' ? 1.45 : 1.65;
+          const spokes = Math.max(5, 4 + activePylons * 2);
           const offset = e.phaseTimer * 0.75;
           for (let k = 0; k < spokes; k++) {
             const a = offset + (k * Math.PI * 2) / spokes;
@@ -1081,32 +1260,25 @@ export class OrbitalCombatEngine {
               hitIds: [],
             });
           }
-          // Targeted 3-bolt burst toward player
+        }
+
+        // Telegraphed Boss Targeting Laser!
+        e.laserCd = (e.laserCd ?? 4.5) - dt * chillFactor * (activePylons <= 2 ? 1.35 : 0.85);
+        if (e.laserCd <= 0 && e.y >= 120) {
+          e.laserCd = activePylons <= 2 ? 3.8 : 5.6;
           const aim = Math.atan2(this.py - e.y, this.px - e.x);
-          for (const dAng of [-0.18, 0, 0.18]) {
-            this.projectiles.push({
-              active: true,
-              friendly: false,
-              x: e.x,
-              y: e.y + 42,
-              vx: Math.cos(aim + dAng) * 210,
-              vy: Math.sin(aim + dAng) * 210,
-              radius: 6.5,
-              damage: 16,
-              pierce: 1,
-              ricochet: 0,
-              isMega: false,
-              isCryo: false,
-              style: 'enemy_mine',
-              life: 0,
-              maxLife: 4.5,
-              hitIds: [],
-            });
-          }
+          this.telegraphs.push({
+            x1: e.x,
+            y1: e.y,
+            angle: aim,
+            charge: 0,
+            maxCharge: 0.85,
+            firing: false,
+            fireTtl: 0,
+          });
         }
       } else {
         if (e.kind === 'drone') {
-          // Gentle horizontal tracking toward player flight lane
           const dx = this.px - e.x;
           e.vx += Math.sign(dx) * 95 * dt;
           e.vx = Math.max(-135, Math.min(135, e.vx));
@@ -1123,7 +1295,6 @@ export class OrbitalCombatEngine {
           e.vx = -Math.abs(e.vx);
         }
 
-        // Rogue probes & mortar barges fire telegraphed orbital shots
         if (e.kind === 'probe' || e.kind === 'mortar' || e.kind === 'drone') {
           e.fireCd -= dt * chillFactor;
           if (e.fireCd <= 0 && e.y > 40 && e.y < this.height * 0.65) {
@@ -1155,10 +1326,8 @@ export class OrbitalCombatEngine {
         }
       }
 
-      // Collision with player vessel
-      const distP = Math.hypot(e.x - this.px, e.y - this.py);
-      if (distP < e.radius + 18) {
-        this.applyPlayerDamage(e.isBoss ? 24 : 15);
+      if (Math.hypot(e.x - this.px, e.y - this.py) < e.radius + 18) {
+        this.applyPlayerDamage(e.isBoss ? 24 : 15, Math.atan2(e.y - this.py, e.x - this.px));
         if (!e.isBoss) {
           e.hp -= 45;
           e.flash = 1;
@@ -1175,6 +1344,10 @@ export class OrbitalCombatEngine {
   private damageEnemy(e: EnemyEntity, dmg: number, isCryo: boolean, isMega: boolean) {
     if (!e.active) return;
     let finalDmg = dmg;
+    // Intact Boss Pylons reduce core hull damage by 40% until shattered!
+    if (e.isBoss && e.pylons && e.pylons.some((p) => p.active)) {
+      finalDmg *= 0.6;
+    }
     if (e.chillTimer > 0 && this.circuit.getSynergyTier('Cryo-Cool') >= 2) {
       finalDmg *= 1.25;
     }
@@ -1192,7 +1365,7 @@ export class OrbitalCombatEngine {
       this.spawnVfx(e.x, e.y, 1, 2, 54, 0.22);
     }
 
-    if (this.ticks.length < 28 && (isMega || finalDmg >= 20 || Math.random() < 0.45)) {
+    if (this.ticks.length < 28 && (isMega || finalDmg >= 18 || Math.random() < 0.45)) {
       this.ticks.push({
         x: e.x + (Math.random() - 0.5) * 18,
         y: e.y - e.radius * 0.6,
@@ -1212,23 +1385,19 @@ export class OrbitalCombatEngine {
   private destroyEnemy(e: EnemyEntity) {
     if (!e.active) return;
     e.active = false;
-    if (e.kind === 'asteroid') {
-      this.asteroidsShattered++;
-    } else {
-      this.enemiesDefeated++;
-    }
+    if (e.kind === 'asteroid') this.asteroidsShattered++;
+    else this.enemiesDefeated++;
 
     if (e.isBoss) {
       this.bossesDefeated++;
       this.bossDefeatedInWave = true;
-      // 30ms crisp boss shatter hitstop + triumphant shake!
-      this.hitstopTimer = 0.032;
-      this.shakeTimer = 0.45;
-      this.shakeMag = 11;
+      this.telegraphs = [];
+      this.hitstopTimer = 0.034;
+      this.shakeTimer = 0.48;
+      this.shakeMag = 12;
       foleyAudio.playExplosion(true);
       nativeBridge.haptic('heavy');
-      this.spawnDebrisBurst(e.x, e.y, 34, '#EA580C', true);
-      // Drop shower of Titanium Scrap & Solar Cells
+      this.spawnDebrisBurst(e.x, e.y, 38, '#EA580C', true);
       for (let k = 0; k < 10; k++) {
         const a = (k * Math.PI * 2) / 10;
         this.pickups.push({
@@ -1258,7 +1427,7 @@ export class OrbitalCombatEngine {
     }
   }
 
-  private applyPlayerDamage(amount: number) {
+  private applyPlayerDamage(amount: number, impactAngle = -Math.PI * 0.5) {
     if (this.invulnTimer > 0) return;
     this.invulnTimer = 0.65;
     this.playerFlash = 1.0;
@@ -1269,6 +1438,8 @@ export class OrbitalCombatEngine {
 
     let rem = amount;
     if (this.shield > 0) {
+      this.shieldImpactTimer = 1.0;
+      this.shieldImpactAngle = impactAngle;
       const absorbed = Math.min(this.shield, rem);
       this.shield -= absorbed;
       rem -= absorbed;
@@ -1289,6 +1460,8 @@ export class OrbitalCombatEngine {
   private updateProjectiles(dt: number) {
     const ricoTier = this.circuit.getSynergyTier('Ricochet');
     const cryoTier = this.circuit.getSynergyTier('Cryo-Cool');
+    const hasRicoEcho = this.circuit.hasBossRelic('br_rico_echo');
+
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       if (!p.active) {
@@ -1305,7 +1478,6 @@ export class OrbitalCombatEngine {
       }
 
       if (p.friendly) {
-        // Cryo Tier 3 shatters hostile projectiles on contact
         if (p.isCryo && cryoTier === 3) {
           for (const hp of this.projectiles) {
             if (!hp.friendly && hp.active && Math.hypot(hp.x - p.x, hp.y - p.y) < 18) {
@@ -1314,8 +1486,29 @@ export class OrbitalCombatEngine {
             }
           }
         }
+
+        let consumed = false;
         for (const e of this.enemies) {
-          if (!e.active || p.hitIds.includes(e.id)) continue;
+          if (!e.active) continue;
+          // Check boss destructible pylons FIRST!
+          if (e.pylons) {
+            for (const py of e.pylons) {
+              if (!py.active) continue;
+              if (Math.hypot(py.x - p.x, py.y - p.y) <= 22 + p.radius) {
+                this.damageBossPylon(e, py, p.damage, p.isMega);
+                if (p.style === 'rail') this.spawnVfx(p.x, p.y, 1, 1, 30, 0.16);
+                p.pierce--;
+                if (p.pierce <= 0) {
+                  p.active = false;
+                  consumed = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (consumed) break;
+
+          if (p.hitIds.includes(e.id)) continue;
           if (Math.hypot(e.x - p.x, e.y - p.y) <= e.radius + p.radius) {
             p.hitIds.push(e.id);
             this.damageEnemy(e, p.damage, p.isCryo, p.isMega);
@@ -1326,6 +1519,10 @@ export class OrbitalCombatEngine {
 
             if (p.ricochet > 0) {
               p.ricochet--;
+              if (hasRicoEcho) {
+                this.ricoEchoCounter++;
+                if (this.ricoEchoCounter % 3 === 0) this.circuit.injectFeedbackPulse();
+              }
               const next = this.findNearestEnemy(e.x, e.y, 260, e.id);
               if (next) {
                 const spd = Math.hypot(p.vx, p.vy) * (ricoTier >= 2 ? 1.18 : 1.0);
@@ -1338,6 +1535,10 @@ export class OrbitalCombatEngine {
             }
 
             p.pierce--;
+            if (hasRicoEcho && p.pierce > 0) {
+              this.ricoEchoCounter++;
+              if (this.ricoEchoCounter % 3 === 0) this.circuit.injectFeedbackPulse();
+            }
             if (p.pierce <= 0) {
               p.active = false;
               break;
@@ -1345,10 +1546,9 @@ export class OrbitalCombatEngine {
           }
         }
       } else {
-        // Hostile projectile hitting player core hitbox (forgiving arcade core radius = 13px)
         if (Math.hypot(p.x - this.px, p.y - this.py) <= 13 + p.radius) {
           p.active = false;
-          this.applyPlayerDamage(p.damage);
+          this.applyPlayerDamage(p.damage, Math.atan2(p.y - this.py, p.x - this.px));
         }
       }
     }
@@ -1388,7 +1588,7 @@ export class OrbitalCombatEngine {
     }
   }
 
-  private updateBeamsAndParticles(dt: number) {
+  private updateEffects(dt: number) {
     for (let i = this.beams.length - 1; i >= 0; i--) {
       this.beams[i].ttl -= dt;
       if (this.beams[i].ttl <= 0) this.beams.splice(i, 1);
@@ -1406,6 +1606,10 @@ export class OrbitalCombatEngine {
       tk.life -= dt;
       tk.y -= 42 * dt;
       if (tk.life <= 0) this.ticks.splice(i, 1);
+    }
+    for (let i = this.lightPulses.length - 1; i >= 0; i--) {
+      this.lightPulses[i].ttl -= dt;
+      if (this.lightPulses[i].ttl <= 0) this.lightPulses.splice(i, 1);
     }
   }
 
@@ -1443,12 +1647,15 @@ export class OrbitalCombatEngine {
 
   private emitHud() {
     const boss = this.enemies.find((e) => e.isBoss && e.active);
+    const pylonsLeft = boss?.pylons ? boss.pylons.filter((p) => p.active).length : 0;
+    const route = ORBIT_ROUTES[this.run.selectedRoute || 'standard'];
     this.onHudUpdate({
       hull: Math.round(this.hull),
       maxHull: Math.round(this.maxHull),
       shield: Math.round(this.shield),
       maxShield: Math.round(this.maxShield),
       heat: Math.round(this.circuit.heatLevel),
+      inRedline: this.circuit.inRedline,
       overheated: this.circuit.overheated,
       scrap: this.run.scrap + this.scrapEarned,
       solarCells: this.run.solarCells + this.solarCellsEarned,
@@ -1457,13 +1664,17 @@ export class OrbitalCombatEngine {
       wave: this.run.wave,
       bossName: boss ? (boss.kind === 'boss_helios' ? 'HELIOS SOLAR ARRAY' : 'FOUNDRY CORE STATION') : null,
       bossHpRatio: boss ? Math.max(0, boss.hp / boss.maxHp) : 0,
+      bossPylonsLeft: pylonsLeft,
       pulsesPerSec: Number(this.circuit.summary.estimatedPulsesPerSec.toFixed(1)),
+      surgeChargePct: Math.min(100, Math.round((this.surgeCharge / this.surgeRequired) * 100)),
+      routeTag: route.tag,
+      solarFlareActive: this.solarFlareActive,
       shieldRebootReady: !this.run.shieldRebootUsed,
     });
   }
 
   // ===========================================================================
-  // DUAL-LAYER RENDERING: BACKDROP + WEBGL2 PBR SPRITES + OPTICAL VFX + MINI CIRCUIT
+  // DUAL-LAYER RENDERING WITH DYNAMIC WEBGL2 POINT LIGHTS & HEX SHIELD LATTICE
   // ===========================================================================
 
   private render() {
@@ -1471,7 +1682,7 @@ export class OrbitalCombatEngine {
     const shakeX = this.shakeTimer > 0 && !this.reducedFlash ? (Math.random() - 0.5) * this.shakeMag : 0;
     const shakeY = this.shakeTimer > 0 && !this.reducedFlash ? (Math.random() - 0.5) * this.shakeMag : 0;
 
-    // 1. Background Orbital Daylight / Eclipse Canvas
+    // 1. Background Orbital Photograph + Cirrus Parallax + Floating Orbital Drop Shadows
     const bg = this.bgCtx;
     const bgImg = dark ? pbrRenderer.bgDarkImg : pbrRenderer.bgLightImg;
     if (bgImg && bgImg.complete && bgImg.naturalWidth > 0) {
@@ -1479,24 +1690,22 @@ export class OrbitalCombatEngine {
       const dw = bgImg.naturalWidth * scale;
       const dh = bgImg.naturalHeight * scale;
       const ox = (this.width - dw) * 0.5;
-      // Gentle slow orbital drift
       const drift = Math.sin(this.simTime * 0.14) * 14;
       bg.drawImage(bgImg, ox, (this.height - dh) * 0.5 + drift, dw, dh);
     } else {
-      const grad = bg.createLinearGradient(0, 0, 0, this.height);
-      if (dark) {
-        grad.addColorStop(0, '#0B1324');
-        grad.addColorStop(1, '#16243D');
-      } else {
-        grad.addColorStop(0, '#2B62A8');
-        grad.addColorStop(0.55, '#89BCE8');
-        grad.addColorStop(1, '#E6F1FA');
-      }
-      bg.fillStyle = grad;
+      bg.fillStyle = dark ? '#0B1324' : '#356EB2';
       bg.fillRect(0, 0, this.width, this.height);
     }
 
-    // Soft high-altitude atmospheric cirrus streaks + directional floating drop shadows for 3D orbital depth!
+    // Golden sunlit wash during Solar Flare event
+    if (this.solarFlareActive) {
+      const flareGrad = bg.createLinearGradient(0, 0, this.width, this.height * 0.6);
+      flareGrad.addColorStop(0, 'rgba(250, 204, 21, 0.24)');
+      flareGrad.addColorStop(1, 'rgba(250, 204, 21, 0)');
+      bg.fillStyle = flareGrad;
+      bg.fillRect(0, 0, this.width, this.height);
+    }
+
     bg.save();
     for (let c = 0; c < 5; c++) {
       const cx = ((c * 137 + this.simTime * (12 + c * 3)) % (this.width + 180)) - 90;
@@ -1521,10 +1730,19 @@ export class OrbitalCombatEngine {
     }
     bg.restore();
 
-    // 2. WebGL2 PBR Normal-Mapped 2.5D Sprite Layer
+    // 2. WebGL2 PBR Normal-Mapped 2.5D Sprites + 3 LIVE DYNAMIC POINT LIGHTS!
     const useGL = pbrRenderer.isWebGL;
     if (useGL) {
-      pbrRenderer.beginFrame(this.glCanvas.width, this.glCanvas.height, dark);
+      const dynLights: DynamicPointLight[] = this.lightPulses.slice(0, 3).map((lp) => ({
+        x: (lp.x + shakeX) * this.dpr,
+        y: (lp.y + shakeY) * this.dpr,
+        radius: lp.radius * this.dpr,
+        r: lp.r,
+        g: lp.g,
+        b: lp.b,
+        intensity: Math.max(0, lp.ttl / lp.maxTtl) * 1.4,
+      }));
+      pbrRenderer.beginFrame(this.glCanvas.width, this.glCanvas.height, dark, dynLights);
     }
 
     const drawSpr = (
@@ -1551,12 +1769,10 @@ export class OrbitalCombatEngine {
       }
     };
 
-    // Draw Pickups (with crisp metallic orbital glint!)
     for (const pk of this.pickups) {
       drawSpr(pk.kind === 'solar_cell' ? 'pickup_solar_cell' : 'pickup_titanium', pk.x, pk.y, 24, 24, pk.rot);
     }
 
-    // Draw Enemies & Colossal Bosses
     for (const e of this.enemies) {
       const sz = e.radius * 2.45;
       const tint = e.chillTimer > 0 ? { tintR: 0.72, tintG: 0.94, tintB: 1.15 } : {};
@@ -1565,48 +1781,124 @@ export class OrbitalCombatEngine {
         heatGlow: e.isBoss ? 0.25 + 0.15 * Math.sin(this.simTime * 5) : 0,
         ...tint,
       });
+      // Draw destructible Boss Pylon turrets mounted around the Boss rim!
+      if (e.pylons) {
+        for (const py of e.pylons) {
+          if (!py.active) continue;
+          drawSpr('enemy_probe_scout', py.x, py.y, 34, 34, e.rot + py.angleOffset, {
+            flash: py.flash,
+            heatGlow: 0.35,
+          });
+        }
+      }
     }
 
-    // Draw Autonomous Escort Micro-Satellites
     for (const sat of this.escorts) {
       drawSpr('pod_escort_sat', sat.x, sat.y, 32, 32, sat.angle + Math.PI * 0.5);
     }
 
-    // Draw Swappable External Weapon Pods bolted to ship wings + Player Spacecraft Frame!
+    // Mounted Wing Pods with live Gimbal Aiming + Recoil Kickback!
     const ship = SHIPS_BY_ID[this.run.shipId] || SHIPS_BY_ID.delta_interceptor;
     const cosB = Math.cos(this.bankAngle);
     const sinB = Math.sin(this.bankAngle);
     for (const pod of this.mountedPods) {
-      const wx = this.px + pod.ox * cosB - pod.oy * sinB;
-      const wy = this.py + pod.ox * sinB + pod.oy * cosB;
-      drawSpr(pod.spriteKey, wx, wy, 28, 28, this.bankAngle);
+      const recoilY = pod.oy + pod.recoil;
+      const wx = this.px + pod.ox * cosB - recoilY * sinB;
+      const wy = this.py + pod.ox * sinB + recoilY * cosB;
+      drawSpr(pod.spriteKey, wx, wy, 30, 30, pod.aimRot);
     }
+
     const heatNorm = this.circuit.heatLevel / 100;
     const invulnAlpha = this.invulnTimer > 0 ? 0.65 + 0.35 * Math.sin(this.simTime * 28) : 1.0;
-    drawSpr(ship.spriteKey, this.px, this.py, 74, 74, this.bankAngle, {
+    drawSpr(ship.spriteKey, this.px, this.py, 76, 76, this.bankAngle, {
       flash: this.playerFlash,
-      heatGlow: heatNorm > 0.6 ? (heatNorm - 0.6) * 1.4 : 0,
+      heatGlow: this.circuit.inRedline ? 0.65 + 0.25 * Math.sin(this.simTime * 14) : heatNorm > 0.5 ? (heatNorm - 0.5) * 1.1 : 0,
       alpha: invulnAlpha,
     });
 
-    // 3. Top VFX & Projectile Layer (2D Canvas with Additive Blending)
+    // 3. Top VFX Layer (Additive Beams, Boss Telegraphs, Hex Shield Impact, Projectiles, Ticks)
     const fx = this.fxCtx;
     fx.clearRect(0, 0, this.width, this.height);
     fx.save();
     fx.translate(shakeX, shakeY);
 
-    // Subtle Sapphire Thermal Shield Ring around player craft when shield > 0
+    // Thermal Overdrive Redline Aura when heat is in the 70%-95% Sweet Spot!
+    if (this.circuit.inRedline) {
+      fx.save();
+      fx.strokeStyle = 'rgba(255, 107, 38, 0.55)';
+      fx.lineWidth = 2.5;
+      fx.setLineDash([6, 4]);
+      fx.beginPath();
+      fx.arc(this.px, this.py, 46 + Math.sin(this.simTime * 18) * 2, 0, Math.PI * 2);
+      fx.stroke();
+      fx.restore();
+    }
+
+    // Directional Hexagonal Sapphire Shield Impact Flash!
     if (this.shield > 0) {
       const sRatio = this.shield / Math.max(1, this.maxShield);
-      fx.strokeStyle = `rgba(37, 150, 255, ${0.22 + sRatio * 0.35})`;
-      fx.lineWidth = 2.2;
+      fx.strokeStyle = `rgba(56, 189, 248, ${0.18 + sRatio * 0.28})`;
+      fx.lineWidth = 1.8;
       fx.beginPath();
       fx.arc(this.px, this.py, 41, 0, Math.PI * 2);
       fx.stroke();
     }
+    if (this.shieldImpactTimer > 0) {
+      fx.save();
+      fx.strokeStyle = `rgba(56, 189, 248, ${this.shieldImpactTimer})`;
+      fx.lineWidth = 4.5;
+      fx.beginPath();
+      fx.arc(this.px, this.py, 42, this.shieldImpactAngle - 0.85, this.shieldImpactAngle + 0.85);
+      fx.stroke();
+      // Hex lattice accent arcs at impact zone
+      fx.strokeStyle = `rgba(224, 242, 254, ${this.shieldImpactTimer * 0.9})`;
+      fx.lineWidth = 2;
+      fx.beginPath();
+      fx.arc(this.px, this.py, 36, this.shieldImpactAngle - 0.55, this.shieldImpactAngle + 0.55);
+      fx.stroke();
+      fx.restore();
+    }
 
-    // Enemy mini health bars for damaged elites/bosses
+    // Boss Telegraphed Targeting Lasers!
+    for (const tg of this.telegraphs) {
+      const ex = tg.x1 + Math.cos(tg.angle) * 760;
+      const ey = tg.y1 + Math.sin(tg.angle) * 760;
+      fx.save();
+      if (!tg.firing) {
+        const p = tg.charge / tg.maxCharge;
+        fx.strokeStyle = `rgba(239, 68, 68, ${0.35 + p * 0.55})`;
+        fx.lineWidth = 1.5 + p * 2.5;
+        fx.setLineDash([10, 6]);
+        fx.beginPath();
+        fx.moveTo(tg.x1, tg.y1);
+        fx.lineTo(ex, ey);
+        fx.stroke();
+      } else {
+        fx.globalCompositeOperation = 'lighter';
+        fx.strokeStyle = '#EF4444';
+        fx.lineWidth = 18;
+        fx.beginPath();
+        fx.moveTo(tg.x1, tg.y1);
+        fx.lineTo(ex, ey);
+        fx.stroke();
+        fx.strokeStyle = '#FEF2F2';
+        fx.lineWidth = 6;
+        fx.stroke();
+      }
+      fx.restore();
+    }
+
+    // Enemy & Boss Pylon mini health bars
     for (const e of this.enemies) {
+      if (e.pylons) {
+        for (const py of e.pylons) {
+          if (!py.active || py.hp >= py.maxHp) continue;
+          fx.fillStyle = 'rgba(8, 15, 28, 0.85)';
+          fx.fillRect(py.x - 14, py.y - 22, 28, 4);
+          fx.fillStyle = '#FACC15';
+          fx.fillRect(py.x - 14, py.y - 22, 28 * Math.max(0, py.hp / py.maxHp), 4);
+        }
+      }
       if (e.isBoss || e.hp >= e.maxHp) continue;
       const bw = Math.max(26, e.radius * 1.4);
       const bx = e.x - bw * 0.5;
@@ -1617,7 +1909,7 @@ export class OrbitalCombatEngine {
       fx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 4);
     }
 
-    // Draw Solar Beams & Forked High-Voltage Arc-Capacitor Lightning Bolts!
+    // Solar Beams & Jagged Arc-Capacitor Lightning
     for (const b of this.beams) {
       const a = Math.max(0, b.ttl / b.maxTtl);
       fx.save();
@@ -1650,7 +1942,7 @@ export class OrbitalCombatEngine {
       fx.restore();
     }
 
-    // Draw Projectiles (hyper-velocity railgun streaks, flak slugs, plasma bolts, hostile bolts)
+    // Projectiles
     for (const p of this.projectiles) {
       if (!p.active) continue;
       fx.save();
@@ -1681,7 +1973,6 @@ export class OrbitalCombatEngine {
           fx.ellipse(2, 0, 5, 2.2, 0, 0, Math.PI * 2);
           fx.fill();
         } else {
-          // Flak / tungsten dart
           fx.fillStyle = p.isMega ? '#FACC15' : '#0EA5E9';
           fx.beginPath();
           fx.moveTo(8, 0);
@@ -1691,7 +1982,6 @@ export class OrbitalCombatEngine {
           fx.fill();
         }
       } else {
-        // High-contrast hostile aerospace bolt (crimson core + bright white center so always legible in Light & Dark!)
         fx.fillStyle = p.style === 'enemy_mine' ? '#EA580C' : '#DC2626';
         fx.beginPath();
         fx.arc(p.x, p.y, p.radius + 1.5, 0, Math.PI * 2);
@@ -1704,7 +1994,7 @@ export class OrbitalCombatEngine {
       fx.restore();
     }
 
-    // Draw Optical VFX Atlas Particles & Metallic Fragmentation Shards
+    // Optical VFX & Spinning Metallic Debris
     const vfxImg = pbrRenderer.vfxAtlas;
     for (const pt of this.particles) {
       const a = Math.max(0, pt.life / pt.maxLife);
@@ -1714,19 +2004,16 @@ export class OrbitalCombatEngine {
       fx.globalAlpha = a;
       if (pt.vfxCol >= 0 && vfxImg && vfxImg.complete && vfxImg.naturalWidth > 0) {
         if (pt.additive) fx.globalCompositeOperation = 'lighter';
-        const sx = pt.vfxCol * 128;
-        const sy = pt.vfxRow * 128;
         const sz = pt.size * (1.2 - a * 0.3);
-        fx.drawImage(vfxImg, sx, sy, 128, 128, -sz * 0.5, -sz * 0.5, sz, sz);
+        fx.drawImage(vfxImg, pt.vfxCol * 128, pt.vfxRow * 128, 128, 128, -sz * 0.5, -sz * 0.5, sz, sz);
       } else {
-        // Spinning tumbling satellite panel / metallic debris fragment
         fx.fillStyle = pt.color || '#CBD5E1';
         fx.fillRect(-pt.size * 0.6, -pt.size * 0.35, pt.size * 1.2, pt.size * 0.7);
       }
       fx.restore();
     }
 
-    // Crisp floating telemetry damage numbers
+    // Crisp Floating Telemetry Damage Numbers
     for (const tk of this.ticks) {
       const a = Math.max(0, tk.life / tk.maxLife);
       fx.save();
@@ -1743,7 +2030,6 @@ export class OrbitalCombatEngine {
 
     fx.restore();
 
-    // 4. Live Mini Circuit Telemetry Strip (real-time electric-gold pulses racing during combat!)
     if (this.miniCircuitCanvas) {
       this.renderMiniCircuitStrip(this.miniCircuitCanvas, dark);
     }
@@ -1761,7 +2047,6 @@ export class OrbitalCombatEngine {
     const ox = (w - cell * ship.gridCols) * 0.5;
     const oy = (h - cell * ship.gridRows) * 0.5;
 
-    // Draw sockets & placed chips
     for (const slot of ship.layout) {
       if (slot.kind === 'blocked') continue;
       const sx = ox + slot.x * cell + 1;
@@ -1784,7 +2069,6 @@ export class OrbitalCombatEngine {
       }
     }
 
-    // Draw live electric-gold power pulses racing across the circuit!
     for (const p of this.circuit.pulses) {
       const px = ox + (p.fromX + (p.toX - p.fromX) * p.progress + 0.5) * cell;
       const py = oy + (p.fromY + (p.toY - p.fromY) * p.progress + 0.5) * cell;

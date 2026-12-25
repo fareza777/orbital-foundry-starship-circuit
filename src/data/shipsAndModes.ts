@@ -3,7 +3,7 @@
  * Daily Telemetry Seed, 16 Achievements with Blender-baked Mission Patches, and 7-Day Daily Rewards.
  */
 
-import type { AchievementDef, GridSlotDef, ShipFrameDef } from '../types';
+import type { AchievementDef, BossRelicDef, GridSlotDef, OrbitRouteDef, OrbitRouteId, ShipFrameDef } from '../types';
 
 function buildGrid(
   cols: number,
@@ -351,3 +351,103 @@ export const DAILY_REWARDS: readonly DailyRewardDay[] = [
   { day: 6, label: 'Day 6 Foundry Drop', titanium: 210 },
   { day: 7, label: 'Day 7 Zenith Vault', titanium: 350, highlight: true },
 ];
+
+// ==============================================================================
+// 6 RULE-CHANGING BOSS TELEMETRY RELICS (FREE CHOICE AFTER WAVE 5 / 10 / 15 BOSS)
+// ==============================================================================
+
+export const BOSS_RELICS: readonly BossRelicDef[] = [
+  {
+    id: 'br_lossless_split',
+    code: 'BR-01',
+    name: 'Lossless Gold Bus',
+    description: 'Twin and Tri-Bus Splitters never attenuate signal power — every split branch carries 100% pulse strength.',
+    iconIndex: 30,
+  },
+  {
+    id: 'br_rapid_cap',
+    code: 'BR-02',
+    name: '2-Cycle Super Capacitor',
+    description: 'All installed Capacitor Banks require only 2 pulses to unleash a full Mega-Discharge (+30% arc power).',
+    iconIndex: 31,
+  },
+  {
+    id: 'br_rico_echo',
+    code: 'BR-03',
+    name: 'Kinetic Feedback Loop',
+    description: 'Every 3 projectile ricochets or pierces injects an instant auxiliary pulse straight down your bus rails.',
+    iconIndex: 39,
+  },
+  {
+    id: 'br_redline_master',
+    code: 'BR-04',
+    name: 'Zero-Throttle Redline',
+    description: 'Thermal Overdrive Redline (70%–100% heat) grants +65% Weapon Power and completely eliminates Thermal Throttling.',
+    iconIndex: 32,
+  },
+  {
+    id: 'br_hardpoint_amp',
+    code: 'BR-05',
+    name: 'Reinforced Pylon Bus',
+    description: 'Doubles all CORE Reactor Bay (+50% Hz) and POD Weapon Hardpoint (+70% Damage, +2 Pierce) chassis slot bonuses.',
+    iconIndex: 70,
+  },
+  {
+    id: 'br_escort_overdrive',
+    code: 'BR-06',
+    name: 'Swarm Resonance Array',
+    description: 'Launches +1 extra Gold-Foil Escort Satellite and boosts all autonomous satellite fire rate by +40%.',
+    iconIndex: 60,
+  },
+];
+
+export const BOSS_RELICS_BY_ID: Record<string, BossRelicDef> = Object.fromEntries(
+  BOSS_RELICS.map((r) => [r.id, r])
+);
+
+// ==============================================================================
+// ORBIT SECTOR ROUTE MODIFIERS (CHOOSE BETWEEN WAVES)
+// ==============================================================================
+
+export const ORBIT_ROUTES: Record<OrbitRouteId, OrbitRouteDef> = {
+  standard: {
+    id: 'standard',
+    title: 'Low-Orbit Patrol',
+    tag: 'BALANCED',
+    color: '#0284C7',
+    description: 'Standard sunlit orbital trajectory with balanced probe and asteroid density.',
+    scrapBonusPct: 0,
+    rareDraftBoost: false,
+    solarBoost: false,
+  },
+  asteroid_belt: {
+    id: 'asteroid_belt',
+    title: 'Iron Asteroid Belt',
+    tag: '+45% SCRAP',
+    color: '#D97706',
+    description: 'Dense tumbling iron-nickel meteorite corridor yielding +45% bonus Titanium Scrap.',
+    scrapBonusPct: 45,
+    rareDraftBoost: false,
+    solarBoost: false,
+  },
+  drone_convoy: {
+    id: 'drone_convoy',
+    title: 'Rogue Relay Convoy',
+    tag: 'EPIC BENCH',
+    color: '#EA580C',
+    description: 'High-threat armored drone squadron guaranteeing elevated Rare/Epic chips next wave.',
+    scrapBonusPct: 15,
+    rareDraftBoost: true,
+    solarBoost: false,
+  },
+  solar_flare: {
+    id: 'solar_flare',
+    title: 'High-Altitude Solar Flare',
+    tag: '2x SOLAR/SHD',
+    color: '#0891B2',
+    description: 'Intense orbital daylight surge doubling Solar-Beam damage & Shield recharge cadence.',
+    scrapBonusPct: 20,
+    rareDraftBoost: false,
+    solarBoost: true,
+  },
+};

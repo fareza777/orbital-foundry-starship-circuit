@@ -43,6 +43,27 @@ export type LogicBehavior =
   | 'phase_delay'
   | 'ricochet_bus';
 
+export type OrbitRouteId = 'standard' | 'asteroid_belt' | 'drone_convoy' | 'solar_flare';
+
+export interface OrbitRouteDef {
+  id: OrbitRouteId;
+  title: string;
+  tag: string;
+  color: string;
+  description: string;
+  scrapBonusPct: number;
+  rareDraftBoost: boolean;
+  solarBoost: boolean;
+}
+
+export interface BossRelicDef {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  iconIndex: number;
+}
+
 export interface ItemStats {
   damage?: number;
   pulseRate?: number;        // pulses/sec emitted by reactor
@@ -112,6 +133,7 @@ export interface PlacedChip {
   x: number;
   y: number;
   rot: Direction;
+  level?: number;            // Chip Fusion level: 1 (default), 2 (+45%), 3 (+95%)
   storedCharge: number;      // for capacitor banks (0..chargeNeeded)
   heatLoad: number;
   lastPulseAt: number;
@@ -174,7 +196,7 @@ export interface SaveState {
   checksum: string;
   onboardingComplete: boolean;
   settings: GameSettings;
-  titaniumBank: number;            // Meta currency for unlocking Spacecraft Frames & Upgrades
+  titaniumBank: number;
   unlockedShips: string[];
   selectedShipId: string;
   selectedAscension: number;       // 1..20
@@ -184,15 +206,15 @@ export interface SaveState {
   lastDailyClaimDate: string;      // YYYY-MM-DD
   lastDailySeedDate: string;       // YYYY-MM-DD
   dailySeedBestWave: number;
-  lastActiveTimestamp: number;     // epoch ms for Offline Solar Collector
+  lastActiveTimestamp: number;
   discoveredItemIds: string[];
   claimedAchievements: string[];
   stats: LifetimeStats;
   hangarUpgrades: {
-    hullPlating: number;           // 0..5
-    reactorOutput: number;         // 0..5
-    scrapMagnet: number;           // 0..5
-    solarCollector: number;        // 0..5 (boosts offline Titanium/hr)
+    hullPlating: number;
+    reactorOutput: number;
+    scrapMagnet: number;
+    solarCollector: number;
   };
 }
 
@@ -203,19 +225,23 @@ export interface ActiveRunState {
   shipId: string;
   ascension: number;
   seed: number;
-  wave: number;                    // 1..10 in campaign (Boss on 5 & 10), infinite in endless
+  wave: number;
   maxWaves: number;
-  scrap: number;                   // In-run Titanium Scrap for buying/rerolling avionics
+  scrap: number;
   solarCells: number;
   hull: number;
   maxHull: number;
   shield: number;
   maxShield: number;
   placedChips: PlacedChip[];
-  cargoChips: string[];            // Owned unmounted chips in cargo tray
-  relicIds: string[];              // Equipped passive orbital telemetry relics
-  shieldRebootUsed: boolean;       // 1x per run opt-in Rewarded Ad emergency reboot
-  extraDraftUsedWave: number;      // Wave index where extra draft ad was used
+  cargoChips: string[];
+  relicIds: string[];
+  bossRelicIds: string[];          // Rule-changing relics earned from Station-Core Bosses
+  pendingBossRelicDraft: boolean;  // Triggered right after defeating a Boss wave
+  selectedRoute: OrbitRouteId;     // Chosen Orbit Sector modifier for upcoming wave
+  routeChoices: OrbitRouteId[];    // 2 offered sector routes between waves
+  shieldRebootUsed: boolean;
+  extraDraftUsedWave: number;
   enemiesDefeated: number;
   bossesDefeated: number;
   totalDamageDealt: number;

@@ -1,19 +1,13 @@
 /**
- * Orbital Foundry: Starship Circuit — Complete Portrait Cockpit UI Controller
- * Engineered to F7 Developer Global Standards:
- *  - Default English + Default Light Mode + Dark Mode Theme Setting
- *  - Justified prose (.justified-copy) across Onboarding, Briefings, Manual, Privacy, About
- *  - Hangar Foundry (6 Spacecraft Frames, 4 Meta Upgrades, Ascension 1-20, Daily Seed, Endless)
- *  - Combat Action Screen (Sapphire-glass bar meters, Mini Circuit Telemetry Strip, Pause,
- *    1x/run Emergency Shield Reboot via opt-in Rewarded Ad)
- *  - Interactive Internal Circuit-Wiring Bay between waves
- *  - Complete 252-Item Avionics Engineering Manual (searchable + category filterable)
- *  - Achievements (16 Mission Patch Medallions with Titanium rewards)
- *  - 7-Day Daily Rewards Cycle (with optional 2x Rewarded Ad)
- *  - Offline Solar Collector Rewards Modal (with optional 2x Rewarded Ad)
- *  - Settings (Light/Dark Theme, SFX, Cabin Ambient, Haptics, Reduced Flash, Remove Ads $4.99 IAP,
- *    Restore Purchases, Privacy Policy)
- *  - About F7 Developer (official f7_mark.svg, justified), Rate (Play In-App Review), Share
+ * Orbital Foundry: Starship Circuit — AAA v3 Complete Portrait Cockpit UI Controller
+ * Includes ALL P1 + P2 + P3 Flagship Upgrades:
+ *  - Interactive WebGL2 PBR Tilt Ship Showcase + 5x5 Mini Schematic Blueprint in Hangar
+ *  - Mechanical Aerospace Bulkhead Hatch Transition (Combat <-> Circuit Bay)
+ *  - Active Tactical Switch (`SURGE / VENT`) + Redline Overdrive + Boss Pylons HUD in Combat
+ *  - Boss Telemetry Relic Draft Modal (pick 1 of 3 free rule-changing golden relics after Boss!)
+ *  - Chip Fusion Upgrade right inside Foundry Bench (`Lv.1 -> Lv.2 -> Lv.3`)
+ *  - Shareable "Starship Blueprint Card" PNG Export on Victory/Debrief screen
+ *  - Full F7 Developer Global Standards (Dual Splash, Light/Dark, 252 Manual, 16 Patches, Daily/Offline, AdMob, $4.99 IAP)
  */
 
 import { F7_CONFIG, IAP_CONFIG } from '../config/adsConfig';
@@ -26,7 +20,9 @@ import {
 } from '../data/itemsCatalog';
 import {
   ACHIEVEMENTS,
+  BOSS_RELICS,
   DAILY_REWARDS,
+  ORBIT_ROUTES,
   SHIP_FRAMES,
   SHIPS_BY_ID,
   getAscensionModifier,
@@ -34,7 +30,7 @@ import {
   mulberry32,
 } from '../data/shipsAndModes';
 import { OrbitalCombatEngine, type CombatHudSnapshot, type CombatWaveResult } from '../engine/combatEngine';
-import { pbrRenderer } from '../engine/webglRenderer';
+import { HangarShipPreviewGL, pbrRenderer } from '../engine/webglRenderer';
 import { foleyAudio } from '../services/audioEngine';
 import { nativeBridge } from '../services/nativeBridge';
 import {
@@ -46,7 +42,8 @@ import {
   saveActiveRun,
   type OfflineRewardSummary,
 } from '../services/saveSystem';
-import type { ActiveRunState, GameMode, ItemCategory, SaveState } from '../types';
+import type { ActiveRunState, GameMode, ItemCategory, OrbitRouteId, PlacedChip, SaveState } from '../types';
+import { generateBlueprintCardBlob, type BlueprintSnapshot } from './blueprintCard';
 import { CircuitBayController, chipAtlasBgPos, patchAtlasBgPos } from './circuitBayUI';
 import { runDualSplashSequence } from './splashController';
 
@@ -62,15 +59,16 @@ type ViewName =
 
 export class OrbitalFoundryApp {
   private root: HTMLElement;
-  private shellEl!: HTMLElement;
   private screenEl!: HTMLElement;
   private bannerEl!: HTMLElement;
+  private hatchEl!: HTMLElement;
 
   private save: SaveState;
   private activeRun: ActiveRunState | null = null;
   private currentView: ViewName = 'hangar';
   private combatEngine: OrbitalCombatEngine | null = null;
   private circuitBay: CircuitBayController | null = null;
+  private hangarPreviewGL: HangarShipPreviewGL | null = null;
 
   private lastDebrief: {
     outcome: 'victory' | 'defeat';
@@ -82,6 +80,7 @@ export class OrbitalFoundryApp {
     megaDischarges: number;
     mode: GameMode;
     ascensionUnlocked: boolean;
+    blueprint: BlueprintSnapshot;
   } | null = null;
 
   private manualFilter: ItemCategory | 'all' = 'all';
@@ -92,6 +91,11 @@ export class OrbitalFoundryApp {
     this.root = root;
     this.save = loadSave();
     this.activeRun = loadActiveRun();
+    if (this.activeRun) {
+      this.activeRun.bossRelicIds = this.activeRun.bossRelicIds || [];
+      this.activeRun.selectedRoute = this.activeRun.selectedRoute || 'standard';
+      this.activeRun.routeChoices = this.activeRun.routeChoices || ['asteroid_belt', 'drone_convoy'];
+    }
     this.applyTheme(this.save.settings.theme);
     foleyAudio.configure(this.save.settings.sfxEnabled, this.save.settings.ambientEnabled);
     nativeBridge.setHapticsEnabled(this.save.settings.hapticsEnabled);
@@ -104,13 +108,16 @@ export class OrbitalFoundryApp {
         <div class="ad-banner-slot hidden" id="ad-banner-slot">
           <span>ADMOB BANNER SAFE-AREA (TEST UNIT)</span>
         </div>
+        <div class="hatch-overlay" id="hatch-overlay">
+          <div class="hatch-door top"><span class="hatch-stencil">ORBITAL FOUNDRY // AVIONICS BULKHEAD</span></div>
+          <div class="hatch-door bottom"><span class="hatch-stencil">DEPRESSURIZING DECK LOCK</span></div>
+        </div>
       </div>
     `;
-    this.shellEl = this.root.querySelector('.app-shell')!;
     this.screenEl = this.root.querySelector('#screen-frame')!;
     this.bannerEl = this.root.querySelector('#ad-banner-slot')!;
+    this.hatchEl = this.root.querySelector('#hatch-overlay')!;
 
-    // Unlock audio cleanly on first touch anywhere
     window.addEventListener('pointerdown', () => foleyAudio.unlock(), { once: true });
 
     const preload = Promise.all([
@@ -118,12 +125,10 @@ export class OrbitalFoundryApp {
       nativeBridge.init(this.save.removeAdsOwned),
     ]).then(() => {});
 
-    // Dual Sequential Splash Screens: (1) Orbital Foundry -> (2) Official F7 Developer
     await runDualSplashSequence(this.root, preload);
 
     this.navigate('hangar');
 
-    // Interactive Onboarding on first launch, OR Offline Solar Collector / Daily Reward check
     if (!this.save.onboardingComplete) {
       this.openOnboardingModal();
     } else {
@@ -141,7 +146,7 @@ export class OrbitalFoundryApp {
     document.documentElement.setAttribute('data-theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#0A101D' : '#E8EEF5');
+      meta.setAttribute('content', theme === 'dark' ? '#070D18' : '#CFE2F5');
     }
     this.combatEngine?.setTheme(theme);
   }
@@ -156,15 +161,30 @@ export class OrbitalFoundryApp {
     window.setTimeout(() => el.remove(), 2600);
   }
 
+  /** Crisp 280ms mechanical ceramic bulkhead hatch wipe between Combat & Avionics Bay */
+  private navigateWithHatch(target: ViewName) {
+    if (this.save.settings.reducedFlash) {
+      this.navigate(target);
+      return;
+    }
+    foleyAudio.playHatchTransition();
+    this.hatchEl.classList.add('closed');
+    window.setTimeout(() => {
+      this.navigate(target);
+      window.setTimeout(() => {
+        this.hatchEl.classList.remove('closed');
+      }, 60);
+    }, 175);
+  }
+
   private syncBannerForView(view: ViewName) {
-    // Policy-compliant AdMob Banner ONLY on Hangar/Menu/Manual/About/Settings — NEVER blocking Combat or Wiring!
     const allowBanner =
       !this.save.removeAdsOwned &&
       (view === 'hangar' || view === 'manual' || view === 'achievements' || view === 'settings' || view === 'about');
     if (allowBanner) {
       void nativeBridge.showBanner().then((h) => {
         if (nativeBridge.isAndroidNative) {
-          this.bannerEl.classList.add('hidden'); // Native AdView renders inside bottom safe-area
+          this.bannerEl.classList.add('hidden');
         } else if (h > 0) {
           this.bannerEl.classList.remove('hidden');
         }
@@ -183,6 +203,10 @@ export class OrbitalFoundryApp {
     if (this.circuitBay) {
       this.circuitBay.destroy();
       this.circuitBay = null;
+    }
+    if (this.hangarPreviewGL) {
+      this.hangarPreviewGL.destroy();
+      this.hangarPreviewGL = null;
     }
   }
 
@@ -223,10 +247,6 @@ export class OrbitalFoundryApp {
     }
   }
 
-  // ===========================================================================
-  // HANGAR FOUNDRY (MAIN FLIGHT DECK)
-  // ===========================================================================
-
   private isDailyRewardReady(): boolean {
     return this.save.lastDailyClaimDate !== getTodayIsoDate();
   }
@@ -237,6 +257,10 @@ export class OrbitalFoundryApp {
     ).length;
   }
 
+  // ===========================================================================
+  // HANGAR FOUNDRY — INTERACTIVE WEBGL2 TILT SHOWCASE + 5x5 MINI SCHEMATIC!
+  // ===========================================================================
+
   private renderHangar() {
     const ship = SHIPS_BY_ID[this.save.selectedShipId] || SHIP_FRAMES[0];
     const unlocked = this.save.unlockedShips.includes(ship.id);
@@ -245,8 +269,21 @@ export class OrbitalFoundryApp {
     const dailyReady = this.isDailyRewardReady();
     const achReady = this.getClaimableAchievementCount();
     const upg = this.save.hangarUpgrades;
-
     const upgCost = (lv: number) => 55 + lv * 65;
+
+    const miniGridHtml = ship.layout
+      .map((s) => {
+        const cls =
+          s.kind === 'blocked'
+            ? 'mg-cell blk'
+            : s.kind === 'reactor_bay'
+              ? 'mg-cell core'
+              : s.kind === 'weapon_hardpoint'
+                ? 'mg-cell pod'
+                : 'mg-cell';
+        return `<span class="${cls}"></span>`;
+      })
+      .join('');
 
     this.screenEl.innerHTML = `
       <div class="hangar-bg"></div>
@@ -254,10 +291,10 @@ export class OrbitalFoundryApp {
         <!-- TOP TELEMETRY BAR -->
         <div class="topbar">
           <div style="display:flex;align-items:center;gap:8px;">
-            <img src="./assets/brand/app_icon_192.png" alt="Icon" style="width:34px;height:34px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.28);" />
+            <img src="./assets/brand/app_icon_192.png" alt="Icon" style="width:34px;height:34px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.38);" />
             <div>
               <div class="hw-kicker" style="line-height:1;">ORBITAL FOUNDRY</div>
-              <div style="font-size:13px;font-weight:900;letter-spacing:0.06em;">STARSHIP CIRCUIT</div>
+              <div style="font-family:var(--font-display);font-size:13.5px;font-weight:700;letter-spacing:0.06em;">STARSHIP CIRCUIT</div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
@@ -271,26 +308,31 @@ export class OrbitalFoundryApp {
           </div>
         </div>
 
-        <!-- MAIN SCROLL-MINIMAL HANGAR BODY -->
         <div class="screen-scroll" style="display:flex;flex-direction:column;gap:6px;">
-          <!-- SPACECRAFT FRAME SHOWCASE -->
+          <!-- SPACECRAFT SHOWCASE WITH LIVE WEBGL2 TILT + 5x5 CHASSIS BLUEPRINT -->
           <div class="hw-panel compact">
             <div class="ship-showcase">
-              <div class="ship-preview-box">
-                <img src="./assets/sprites/${ship.spriteKey}.png" alt="${ship.name}" />
+              <div class="ship-preview-box" title="Drag to tilt sunlit Normal-Map glints">
+                <canvas id="hangar-gl-ship" width="224" height="224" style="width:104px;height:104px;cursor:grab;position:relative;z-index:2;"></canvas>
+                <span style="position:absolute;bottom:3px;right:5px;font-family:var(--font-mono);font-size:7.5px;color:#7dd3fc;opacity:0.8;z-index:3;">TILT 3D</span>
               </div>
               <div style="flex:1;min-width:0;">
-                <div class="hw-kicker">${ship.designation} // ${ship.bonusTag.toUpperCase()}</div>
-                <h2 class="hw-title" style="font-size:16px;margin:2px 0 4px;">${ship.name}</h2>
-                <p class="justified-copy" style="font-size:11.5px;margin-bottom:5px;">${ship.description}</p>
-                <div style="display:flex;gap:8px;font-family:var(--font-mono);font-size:10px;font-weight:800;">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                  <div>
+                    <div class="hw-kicker">${ship.designation}</div>
+                    <h2 class="hw-title" style="font-size:15.5px;margin:1px 0 3px;">${ship.name}</h2>
+                  </div>
+                  <div class="hangar-mini-grid" title="Internal 5x5 Circuit Layout (Amber=CORE +25%, Orange=POD +35%)">${miniGridHtml}</div>
+                </div>
+                <p class="justified-copy" style="font-size:11px;margin-bottom:4px;">${ship.description}</p>
+                <div style="display:flex;gap:8px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;">
                   <span>HULL ${ship.baseHull + upg.hullPlating * 18}</span>
                   <span>SHD ${ship.baseShield}</span>
                   <span>SPD ${Math.round(ship.baseSpeed * 100)}%</span>
                 </div>
               </div>
             </div>
-            <div style="font-size:10.5px;padding:4px 6px;border-radius:5px;background:var(--bg-recess);color:var(--ink-secondary);margin-bottom:5px;">
+            <div style="font-size:10px;padding:4px 6px;border-radius:5px;background:var(--bg-recess);color:var(--ink-secondary);margin-bottom:5px;">
               <strong>${ship.passiveTitle}:</strong> ${ship.passiveDesc}
             </div>
             <div class="ship-selector-strip">
@@ -299,7 +341,7 @@ export class OrbitalFoundryApp {
                 return `
                   <button class="ship-tab ${s.id === ship.id ? 'active' : ''} ${!isOwn ? 'locked' : ''}" data-ship="${s.id}" title="${s.name}">
                     <img src="./assets/sprites/${s.spriteKey}.png" alt="${s.name}" />
-                    <span style="font-family:var(--font-mono);font-size:8px;font-weight:800;">${isOwn ? s.designation.slice(0, 5) : `${s.unlockCost}T`}</span>
+                    <span style="font-family:var(--font-mono);font-size:8px;font-weight:700;">${isOwn ? s.designation.slice(0, 5) : `${s.unlockCost}T`}</span>
                   </button>
                 `;
               }).join('')}
@@ -345,19 +387,13 @@ export class OrbitalFoundryApp {
             </button>
 
             <div class="mode-row">
-              <button class="hw-btn sm" id="btn-launch-daily" title="Seed ${dailySeed.dateCode}">
-                DAILY SEED
-              </button>
-              <button class="hw-btn sm" id="btn-launch-endless" ${!unlocked ? 'disabled' : ''}>
-                ENDLESS
-              </button>
-              <button class="hw-btn sm" id="btn-remove-ads-shortcut">
-                ${this.save.removeAdsOwned ? 'PRO ✓' : 'NO ADS $4.99'}
-              </button>
+              <button class="hw-btn sm" id="btn-launch-daily" title="Seed ${dailySeed.dateCode}">DAILY SEED</button>
+              <button class="hw-btn sm" id="btn-launch-endless" ${!unlocked ? 'disabled' : ''}>ENDLESS</button>
+              <button class="hw-btn sm" id="btn-remove-ads-shortcut">${this.save.removeAdsOwned ? 'PRO ✓' : 'NO ADS $4.99'}</button>
             </div>
           </div>
 
-          <!-- COMPACT FOUNDRY META-UPGRADES -->
+          <!-- FOUNDRY HANGAR UPGRADES -->
           <div class="hw-panel compact">
             <div class="hw-kicker" style="margin-bottom:4px;">FOUNDRY HANGAR UPGRADES</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
@@ -396,7 +432,12 @@ export class OrbitalFoundryApp {
       </div>
     `;
 
-    // Bind ship selector
+    // Boot live interactive WebGL2 PBR ship showcase!
+    const glPrevCv = this.screenEl.querySelector('#hangar-gl-ship') as HTMLCanvasElement | null;
+    if (glPrevCv) {
+      this.hangarPreviewGL = new HangarShipPreviewGL(glPrevCv, ship.spriteKey, this.save.settings.theme === 'dark');
+    }
+
     this.screenEl.querySelectorAll<HTMLElement>('[data-ship]').forEach((b) => {
       b.onclick = () => {
         foleyAudio.playSwitchClick(false);
@@ -442,7 +483,7 @@ export class OrbitalFoundryApp {
     if (resumeBtn) {
       resumeBtn.onclick = () => {
         foleyAudio.playSwitchClick(true);
-        this.navigate('circuit');
+        this.navigateWithHatch('circuit');
       };
     }
 
@@ -508,10 +549,10 @@ export class OrbitalFoundryApp {
   }
 
   // ===========================================================================
-  // RUN LIFECYCLE: NEW SORTIE -> COMBAT <-> CIRCUIT BAY -> DEBRIEF
+  // RUN LIFECYCLE + CHIP FUSION + BOSS RELICS + HATCH TRANSITIONS
   // ===========================================================================
 
-  private generateDraftOffers(seed: number, wave: number): string[] {
+  private generateDraftOffers(seed: number, wave: number, rareBoost = false): string[] {
     const rng = mulberry32((seed ^ (wave * 982451653)) >>> 0);
     const offers: string[] = [];
     let guard = 0;
@@ -519,11 +560,11 @@ export class OrbitalFoundryApp {
       guard++;
       const roll = rng();
       const targetRarity =
-        wave >= 7 && roll < 0.22
+        (wave >= 7 || rareBoost) && roll < (rareBoost ? 0.28 : 0.22)
           ? 'legendary'
-          : wave >= 4 && roll < 0.52
+          : (wave >= 4 || rareBoost) && roll < (rareBoost ? 0.68 : 0.52)
             ? 'epic'
-            : roll < 0.78
+            : roll < 0.80
               ? 'rare'
               : 'common';
       const pool = ITEMS_CATALOG.filter((i) => i.rarity === targetRarity);
@@ -533,6 +574,15 @@ export class OrbitalFoundryApp {
       }
     }
     return offers;
+  }
+
+  private rollRouteChoices(seed: number, wave: number): OrbitRouteId[] {
+    const rng = mulberry32((seed ^ (wave * 1140071481)) >>> 0);
+    const pool: OrbitRouteId[] = ['asteroid_belt', 'drone_convoy', 'solar_flare'];
+    const first = pool[Math.floor(rng() * pool.length)];
+    const rest = pool.filter((r) => r !== first);
+    const second = rest[Math.floor(rng() * rest.length)];
+    return [first, second];
   }
 
   private recordDiscovered(ids: string[]) {
@@ -550,12 +600,13 @@ export class OrbitalFoundryApp {
 
   private startNewRun(mode: GameMode, shipId: string, ascension: number, seed: number) {
     const ship = SHIPS_BY_ID[shipId] || SHIP_FRAMES[0];
-    const placedChips = ship.starterLoadout.map((s, idx) => ({
+    const placedChips: PlacedChip[] = ship.starterLoadout.map((s, idx) => ({
       uid: `start_${idx}_${s.itemId}`,
       itemId: s.itemId,
       x: s.x,
       y: s.y,
       rot: s.rot,
+      level: 1,
       storedCharge: 0,
       heatLoad: 0,
       lastPulseAt: 0,
@@ -564,8 +615,9 @@ export class OrbitalFoundryApp {
     this.recordDiscovered(placedChips.map((c) => c.itemId));
 
     const maxHull = ship.baseHull + this.save.hangarUpgrades.hullPlating * 18;
-    const offers = this.generateDraftOffers(seed, 1);
+    const offers = this.generateDraftOffers(seed, 1, false);
     this.recordDiscovered(offers);
+    const routeChoices = this.rollRouteChoices(seed, 2);
 
     this.activeRun = {
       mode,
@@ -581,8 +633,12 @@ export class OrbitalFoundryApp {
       shield: ship.baseShield,
       maxShield: ship.baseShield,
       placedChips,
-      cargoChips: ['lg_17'], // Give every player a starter 3-Pulse Capacitor Bank in cargo to wire right away!
+      cargoChips: ['lg_17'],
       relicIds: [],
+      bossRelicIds: [],
+      pendingBossRelicDraft: false,
+      selectedRoute: 'standard',
+      routeChoices,
       shieldRebootUsed: false,
       extraDraftUsedWave: -1,
       enemiesDefeated: 0,
@@ -599,7 +655,7 @@ export class OrbitalFoundryApp {
     saveActiveRun(this.activeRun);
     foleyAudio.playSwitchClick(true);
     nativeBridge.haptic('medium');
-    this.navigate('combat');
+    this.navigateWithHatch('combat');
   }
 
   private renderCombat() {
@@ -629,34 +685,45 @@ export class OrbitalFoundryApp {
               </div>
               <button class="hw-btn sm" id="btn-combat-pause" style="min-height:32px;">II</button>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;font-family:var(--font-mono);font-size:10px;font-weight:800;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;">
               <span>W${run.wave}${run.mode === 'endless_orbit' ? ' ∞' : `/${run.maxWaves}`} • <strong id="hud-timer" style="color:var(--accent-orange);">45s</strong></span>
-              <span>THERM <strong id="hud-heat">0%</strong></span>
+              <span id="hud-heat-wrap">THERM <strong id="hud-heat">0%</strong></span>
+              <span id="hud-flare-badge" style="display:none;color:#f59e0b;">☀ 2x SOLAR</span>
               <span>Ti <strong id="hud-scrap">${run.scrap}</strong></span>
             </div>
           </div>
 
           <div class="hw-panel compact" id="hud-boss-panel" style="display:none;padding:4px 6px;">
             <div class="meter-wrap">
-              <div class="meter-label-row"><span id="hud-boss-name" style="color:var(--accent-danger);">BOSS</span><span id="hud-boss-pct">100%</span></div>
+              <div class="meter-label-row">
+                <span id="hud-boss-name" style="color:var(--accent-danger);">BOSS</span>
+                <span id="hud-boss-pct">100%</span>
+              </div>
               <div class="meter-track"><div class="meter-fill boss" id="hud-boss-bar" style="width:100%;"></div></div>
             </div>
           </div>
         </div>
 
-        <!-- BOTTOM MINI CIRCUIT LIVE PULSE STRIP + EMERGENCY REBOOT -->
+        <!-- BOTTOM MINI CIRCUIT LIVE PULSE STRIP + ACTIVE SURGE / CRYO VENT SWITCH -->
         <div class="combat-hud-bottom">
           <div class="mini-circuit-pod">
-            <canvas id="cv-mini-circuit" width="66" height="66" style="width:52px;height:52px;"></canvas>
-            <div style="font-family:var(--font-mono);font-size:9.5px;line-height:1.3;">
-              <div style="color:#fde047;font-weight:800;">LIVE BUS</div>
+            <canvas id="cv-mini-circuit" width="66" height="66" style="width:48px;height:48px;"></canvas>
+            <div style="font-family:var(--font-mono);font-size:9px;line-height:1.3;">
+              <div style="color:#fde047;font-weight:700;">LIVE BUS</div>
               <div id="hud-hz">2.2 Hz</div>
-              <div style="opacity:0.75;">DRAG TO STEER</div>
+              <div style="opacity:0.75;">DRAG STEER</div>
             </div>
           </div>
-          <button class="hw-btn sm primary" id="btn-shield-reboot" style="display:none;">
-            SHIELD REBOOT (AD)
-          </button>
+
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;">
+            <button class="hw-btn sm primary" id="btn-shield-reboot" style="display:none;">
+              SHIELD REBOOT (AD)
+            </button>
+            <button class="surge-btn" id="btn-surge-vent" disabled>
+              <span class="surge-bar-bg"><span class="surge-bar-fill" id="surge-fill" style="width:0%;"></span></span>
+              <span class="surge-label" id="surge-label">SURGE 0%</span>
+            </button>
+          </div>
         </div>
       </div>
     `;
@@ -672,6 +739,7 @@ export class OrbitalFoundryApp {
     const shdBar = this.screenEl.querySelector('#hud-shd-bar') as HTMLElement;
     const timerEl = this.screenEl.querySelector('#hud-timer') as HTMLElement;
     const heatEl = this.screenEl.querySelector('#hud-heat') as HTMLElement;
+    const flareBadge = this.screenEl.querySelector('#hud-flare-badge') as HTMLElement;
     const scrapEl = this.screenEl.querySelector('#hud-scrap') as HTMLElement;
     const hzEl = this.screenEl.querySelector('#hud-hz') as HTMLElement;
     const bossPanel = this.screenEl.querySelector('#hud-boss-panel') as HTMLElement;
@@ -679,6 +747,9 @@ export class OrbitalFoundryApp {
     const bossPct = this.screenEl.querySelector('#hud-boss-pct') as HTMLElement;
     const bossBar = this.screenEl.querySelector('#hud-boss-bar') as HTMLElement;
     const rebootBtn = this.screenEl.querySelector('#btn-shield-reboot') as HTMLButtonElement;
+    const surgeBtn = this.screenEl.querySelector('#btn-surge-vent') as HTMLButtonElement;
+    const surgeFill = this.screenEl.querySelector('#surge-fill') as HTMLElement;
+    const surgeLabel = this.screenEl.querySelector('#surge-label') as HTMLElement;
 
     const onHudUpdate = (snap: CombatHudSnapshot) => {
       hullTxt.textContent = `${snap.hull}/${snap.maxHull}`;
@@ -690,14 +761,24 @@ export class OrbitalFoundryApp {
       shdBar.style.width = `${Math.max(0, Math.min(100, (snap.shield / Math.max(1, snap.maxShield)) * 100))}%`;
 
       timerEl.textContent = snap.bossName ? 'BOSS' : `${snap.waveTimeLeft}s`;
-      heatEl.textContent = snap.overheated ? 'HOT!' : `${snap.heat}%`;
-      heatEl.style.color = snap.overheated ? '#dc2626' : snap.heat > 65 ? '#d97706' : 'var(--accent-cyan)';
+      if (snap.overheated) {
+        heatEl.textContent = 'THROTTLE!';
+        heatEl.style.color = '#dc2626';
+      } else if (snap.inRedline) {
+        heatEl.textContent = `${snap.heat}% +45%`;
+        heatEl.style.color = '#ea580c';
+      } else {
+        heatEl.textContent = `${snap.heat}%`;
+        heatEl.style.color = 'var(--accent-cyan)';
+      }
+
+      flareBadge.style.display = snap.solarFlareActive ? 'inline' : 'none';
       scrapEl.textContent = String(snap.scrap);
       hzEl.textContent = `${snap.pulsesPerSec} Hz`;
 
       if (snap.bossName) {
         bossPanel.style.display = 'block';
-        bossName.textContent = snap.bossName;
+        bossName.textContent = `${snap.bossName}${snap.bossPylonsLeft > 0 ? ` • ${snap.bossPylonsLeft} PYLONS` : ' • CORE EXPOSED!'}`;
         const bp = Math.round(snap.bossHpRatio * 100);
         bossPct.textContent = `${bp}%`;
         bossBar.style.width = `${bp}%`;
@@ -705,7 +786,13 @@ export class OrbitalFoundryApp {
         bossPanel.style.display = 'none';
       }
 
-      // Show 1x/run opt-in Emergency Shield Reboot button when shield is depleted & hull < 65%
+      // Active Tactical Switch (SURGE / CRYO VENT)
+      surgeFill.style.width = `${snap.surgeChargePct}%`;
+      const surgeReady = snap.surgeChargePct >= 100;
+      surgeBtn.disabled = !surgeReady;
+      surgeBtn.classList.toggle('ready', surgeReady);
+      surgeLabel.textContent = surgeReady ? '⚡ SURGE VENT' : `SURGE ${snap.surgeChargePct}%`;
+
       rebootBtn.style.display = snap.shieldRebootReady && snap.shield <= 4 && hpPct < 65 ? 'inline-flex' : 'none';
     };
 
@@ -724,6 +811,12 @@ export class OrbitalFoundryApp {
       onWaveFinish,
     });
     this.combatEngine.start();
+
+    surgeBtn.onclick = () => {
+      if (this.combatEngine?.triggerTacticalSurgeVent()) {
+        this.showToast('CAPACITOR SURGE + CRYO EMP VENT DEPLOYED!');
+      }
+    };
 
     (this.screenEl.querySelector('#btn-combat-pause') as HTMLButtonElement).onclick = () => {
       foleyAudio.playSwitchClick(false);
@@ -755,7 +848,6 @@ export class OrbitalFoundryApp {
     run.hull = res.remainingHull;
     run.shield = res.remainingShield;
 
-    // Accumulate lifetime stats
     this.save.stats.enemiesDestroyed += res.enemiesDefeated;
     this.save.stats.asteroidsShattered += res.asteroidsShattered;
     this.save.stats.bossesDestroyed += res.bossesDefeated;
@@ -764,6 +856,9 @@ export class OrbitalFoundryApp {
     this.save.stats.titaniumCollected += res.scrapEarned;
 
     if (res.outcome === 'wave_cleared') {
+      const defeatedBossThisWave = res.bossesDefeated > 0;
+      const prevRouteBoost = ORBIT_ROUTES[run.selectedRoute || 'standard']?.rareDraftBoost || false;
+
       this.save.stats.wavesCleared++;
       if (run.mode === 'endless_orbit' && run.wave > this.save.stats.highestEndlessWave) {
         this.save.stats.highestEndlessWave = run.wave;
@@ -775,17 +870,22 @@ export class OrbitalFoundryApp {
           this.save.dailySeedBestWave = Math.max(this.save.dailySeedBestWave, run.wave);
         }
       }
-      // Advance wave & roll fresh Foundry Draft Bench
+
       run.wave++;
-      run.hull = Math.min(run.maxHull, run.hull + Math.round(run.maxHull * 0.16)); // hull field repair
+      run.hull = Math.min(run.maxHull, run.hull + Math.round(run.maxHull * 0.16));
       run.rerollCost = 10 + run.wave * 2;
-      run.draftOffers = this.generateDraftOffers(run.seed, run.wave);
+      run.draftOffers = this.generateDraftOffers(run.seed, run.wave, prevRouteBoost || defeatedBossThisWave);
+      run.routeChoices = this.rollRouteChoices(run.seed, run.wave);
+      run.selectedRoute = run.routeChoices[0];
+      if (defeatedBossThisWave) {
+        run.pendingBossRelicDraft = true;
+      }
       this.recordDiscovered(run.draftOffers);
 
       persistSave(this.save);
       saveActiveRun(run);
       this.showToast(`Wave ${run.wave - 1} Cleared! +${res.scrapEarned} Titanium Scrap`);
-      this.navigate('circuit');
+      this.navigateWithHatch('circuit');
       return;
     }
 
@@ -818,13 +918,23 @@ export class OrbitalFoundryApp {
       megaDischarges: run.megaDischarges,
       mode: run.mode,
       ascensionUnlocked,
+      blueprint: {
+        shipId: run.shipId,
+        outcome: won ? 'victory' : 'defeat',
+        waveReached: run.wave,
+        ascension: run.ascension,
+        pulsesRouted: run.pulsesFired,
+        megaDischarges: run.megaDischarges,
+        placedChips: run.placedChips.map((c) => ({ ...c })),
+        relicIds: [...run.relicIds],
+        bossRelicIds: [...(run.bossRelicIds || [])],
+      },
     };
 
     this.activeRun = null;
     saveActiveRun(null);
     persistSave(this.save);
 
-    // Natural-break policy-compliant Interstitial Ad with cooldown
     void nativeBridge.showInterstitialNaturalBreak();
     this.navigate('debrief');
   }
@@ -842,13 +952,13 @@ export class OrbitalFoundryApp {
       onRunChanged: () => saveActiveRun(run),
       onLaunchWave: () => {
         saveActiveRun(run);
-        this.navigate('combat');
+        this.navigateWithHatch('combat');
       },
       onRerollDraft: () => {
         if (run.scrap < run.rerollCost) return;
         run.scrap -= run.rerollCost;
         run.rerollCost += 6;
-        run.draftOffers = this.generateDraftOffers((run.seed + Date.now()) >>> 0, run.wave);
+        run.draftOffers = this.generateDraftOffers((run.seed + Date.now()) >>> 0, run.wave, false);
         this.recordDiscovered(run.draftOffers);
         foleyAudio.playSwitchClick(true);
         saveActiveRun(run);
@@ -865,15 +975,24 @@ export class OrbitalFoundryApp {
         }
         run.scrap -= def.cost;
         run.draftOffers[idx] = '';
-        if (def.category === 'relic') {
+
+        // Auto-Fusion if an identical installed chip (< Lv.3) already exists on the grid!
+        const match = run.placedChips.find((c) => c.itemId === def.id && (c.level || 1) < 3);
+        if (match) {
+          match.level = (match.level || 1) + 1;
+          this.showToast(`FUSED ${def.name} → LV.${match.level} (+45% Power)!`);
+          foleyAudio.playChipSnap();
+          nativeBridge.haptic('heavy');
+        } else if (def.category === 'relic') {
           run.relicIds.push(def.id);
           this.showToast(`Telemetry Relic ${def.name} activated!`);
+          foleyAudio.playChipSnap();
         } else {
           run.cargoChips.push(def.id);
-          this.showToast(`${def.name} loaded into Cargo Bay — tap to install!`);
+          this.showToast(`${def.name} loaded into Cargo Bay — drag or tap to wire!`);
+          foleyAudio.playChipSnap();
         }
         this.recordDiscovered([def.id]);
-        foleyAudio.playChipSnap();
         nativeBridge.haptic('medium');
         saveActiveRun(run);
         persistSave(this.save);
@@ -897,6 +1016,64 @@ export class OrbitalFoundryApp {
         return null;
       },
       onToast: (m) => this.showToast(m),
+    });
+
+    // If a Station-Core Boss was just shattered, present the Free Boss Telemetry Relic Draft Modal!
+    if (run.pendingBossRelicDraft) {
+      this.openBossRelicModal(run);
+    }
+  }
+
+  private openBossRelicModal(run: ActiveRunState) {
+    const owned = new Set(run.bossRelicIds || []);
+    const pool = BOSS_RELICS.filter((r) => !owned.has(r.id));
+    const choices = pool.slice(0, 3);
+    if (choices.length === 0) {
+      run.pendingBossRelicDraft = false;
+      saveActiveRun(run);
+      return;
+    }
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'f7-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="f7-modal-card hw-panel">
+        <div class="hw-kicker">STATION-CORE BOSS DISMANTLED</div>
+        <h3 class="hw-title" style="margin:4px 0 6px;color:var(--accent-gold);">SELECT BOSS TELEMETRY RELIC</h3>
+        <p class="justified-copy" style="font-size:11.5px;margin-bottom:10px;">
+          Choose one rule-changing golden Boss Relic extracted from the shattered station core. Its circuit modification remains active for the rest of this sortie.
+        </p>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${choices
+            .map(
+              (r) => `
+            <button class="hw-btn" data-pick-boss="${r.id}" style="min-height:66px;justify-content:flex-start;text-align:left;gap:10px;padding:6px 10px;">
+              <div class="pcb-card-icon" style="width:44px;height:44px;margin:0;flex-shrink:0;background-position:${chipAtlasBgPos(r.iconIndex)};"></div>
+              <div style="flex:1;min-width:0;text-transform:none;letter-spacing:0;">
+                <div style="font-family:var(--font-display);font-size:12.5px;font-weight:700;color:var(--accent-orange);">[${r.code}] ${r.name}</div>
+                <div style="font-size:10.5px;font-weight:400;line-height:1.25;color:var(--ink-secondary);">${r.description}</div>
+              </div>
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    backdrop.querySelectorAll<HTMLButtonElement>('[data-pick-boss]').forEach((b) => {
+      b.onclick = () => {
+        const rid = b.dataset.pickBoss!;
+        run.bossRelicIds = [...(run.bossRelicIds || []), rid];
+        run.pendingBossRelicDraft = false;
+        foleyAudio.playChipSnap();
+        nativeBridge.haptic('heavy');
+        saveActiveRun(run);
+        backdrop.remove();
+        this.showToast(`Boss Relic installed: ${choices.find((c) => c.id === rid)?.name}!`);
+        this.circuitBay?.refresh();
+      };
     });
   }
 
@@ -947,9 +1124,12 @@ export class OrbitalFoundryApp {
               : ''
           }
 
-          <div style="display:flex;gap:8px;">
-            <button class="hw-btn primary" id="btn-debrief-hangar" style="flex:1;">RETURN TO HANGAR</button>
-            <button class="hw-btn" id="btn-debrief-share">SHARE</button>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <button class="hw-btn primary" id="btn-debrief-hangar" style="width:100%;">RETURN TO HANGAR</button>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <button class="hw-btn sm" id="btn-blueprint-card">BLUEPRINT CARD</button>
+              <button class="hw-btn sm" id="btn-debrief-share">SHARE SCORE</button>
+            </div>
           </div>
         </div>
       </div>
@@ -958,9 +1138,48 @@ export class OrbitalFoundryApp {
       foleyAudio.playSwitchClick(true);
       this.navigate('hangar');
     };
+    (this.screenEl.querySelector('#btn-blueprint-card') as HTMLButtonElement).onclick = async () => {
+      foleyAudio.playSwitchClick(false);
+      const blob = await generateBlueprintCardBlob(d.blueprint);
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const file = new File([blob], `OrbitalFoundry-Wave${d.waveReached}-Blueprint.png`, { type: 'image/png' });
+      const backdrop = document.createElement('div');
+      backdrop.className = 'f7-modal-backdrop';
+      backdrop.innerHTML = `
+        <div class="f7-modal-card hw-panel" style="text-align:center;">
+          <div class="hw-kicker">STARSHIP CIRCUIT BLUEPRINT CARD</div>
+          <img src="${url}" alt="Blueprint Card" style="width:100%;max-height:58vh;object-fit:contain;border-radius:6px;margin:8px 0;border:1px solid var(--border-subtle);" />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <button class="hw-btn primary sm" id="bp-export">SHARE / SAVE PNG</button>
+            <button class="hw-btn sm" id="bp-close">CLOSE</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(backdrop);
+      (backdrop.querySelector('#bp-export') as HTMLButtonElement).onclick = async () => {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({ title: F7_CONFIG.appName, files: [file] });
+            return;
+          } catch {
+            // fallback download
+          }
+        }
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        a.click();
+        this.showToast('Starship Blueprint PNG saved!');
+      };
+      (backdrop.querySelector('#bp-close') as HTMLButtonElement).onclick = () => {
+        URL.revokeObjectURL(url);
+        backdrop.remove();
+      };
+    };
     (this.screenEl.querySelector('#btn-debrief-share') as HTMLButtonElement).onclick = async () => {
       await nativeBridge.shareApp(
-        `Reached Wave ${d.waveReached} routing ${d.pulsesRouted} live circuit pulses (${d.megaDischarges} Capacitor Mega-Discharges) in Orbital Foundry: Starship Circuit!`
+        `Reached Wave ${d.waveReached} routing ${d.pulsesRouted} live circuit pulses (${d.megaDischarges} Mega-Discharges) in Orbital Foundry: Starship Circuit!`
       );
     };
   }
@@ -991,8 +1210,8 @@ export class OrbitalFoundryApp {
         </div>
 
         <div class="hw-panel compact">
-          <p class="justified-copy" style="font-size:11.5px;margin-bottom:6px;">
-            Every spacecraft in Orbital Foundry operates on live deterministic pulse routing. Power originates in Reactor Cores, travels along rotated gold contact pins through Splitters, Capacitor Banks, Overclock Amplifiers, and Cryo Heat-Sinks, and triggers Weapon Pods on arrival.
+          <p class="justified-copy" style="font-size:11px;margin-bottom:6px;">
+            Every spacecraft operates on live deterministic pulse routing. Mount Reactors on CORE bays (+25% pulse rate) and Weapons on POD hardpoints (+35% damage, +1 pierce). Pushing heat into the 70%–95% Redline Sweet Spot activates +45% Thermal Overdrive, while identical chips fuse up to Level 3.
           </p>
           <input id="manual-search" type="search" value="${this.manualSearch}" placeholder="Search 252 chips, weapons, tags..."
             style="width:100%;padding:7px 10px;border-radius:6px;border:1.5px solid var(--border-subtle);background:var(--bg-surface);color:var(--ink-primary);font-family:var(--font-mono);font-size:12px;margin-bottom:6px;" />
@@ -1059,10 +1278,6 @@ export class OrbitalFoundryApp {
     };
   }
 
-  // ===========================================================================
-  // ACHIEVEMENTS & MISSION PATCH EMBLEMS (16 BLENDER MEDALLIONS)
-  // ===========================================================================
-
   private renderAchievements() {
     this.screenEl.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;">
@@ -1123,10 +1338,6 @@ export class OrbitalFoundryApp {
     });
   }
 
-  // ===========================================================================
-  // SETTINGS (LIGHT/DARK THEME, FOLEY AUDIO, HAPTICS, IAP, RESTORE, PRIVACY)
-  // ===========================================================================
-
   private renderSettings() {
     const s = this.save.settings;
     this.screenEl.innerHTML = `
@@ -1151,8 +1362,8 @@ export class OrbitalFoundryApp {
             </div>
             <div class="setting-row">
               <div>
-                <div style="font-size:13px;font-weight:800;">Reduced Flash & Shake</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Dampens boss shatter screen shake</div>
+                <div style="font-size:13px;font-weight:800;">Reduced Flash & Hatch Motion</div>
+                <div style="font-size:11px;color:var(--ink-muted);">Dampens screen shake & bulkhead wipe</div>
               </div>
               <button class="hw-rocker ${s.reducedFlash ? 'is-on' : ''}" id="tog-flash" aria-label="Toggle Reduced Flash"></button>
             </div>
@@ -1163,7 +1374,7 @@ export class OrbitalFoundryApp {
             <div class="setting-row">
               <div>
                 <div style="font-size:13px;font-weight:800;">Mechanical Foley SFX</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Switches, RCS bursts, railguns & capacitors</div>
+                <div style="font-size:11px;color:var(--ink-muted);">Switches, hatches, RCS, railguns & capacitors</div>
               </div>
               <button class="hw-rocker ${s.sfxEnabled ? 'is-on' : ''}" id="tog-sfx" aria-label="Toggle SFX"></button>
             </div>
@@ -1268,10 +1479,6 @@ export class OrbitalFoundryApp {
     };
   }
 
-  // ===========================================================================
-  // ABOUT F7 DEVELOPER (OFFICIAL MARK + JUSTIFIED PROSE + RATE & SHARE)
-  // ===========================================================================
-
   private renderAbout() {
     this.screenEl.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;">
@@ -1297,7 +1504,7 @@ export class OrbitalFoundryApp {
               Orbital Foundry: Starship Circuit is engineered by F7 Developer as a tactile portrait aerospace action and internal circuit-routing roguelite. Every spacecraft frame, modular weapon pod, iron-nickel asteroid, and machined aluminum cockpit instrument is rendered in clean unmanned NASA-punk hardware design with strictly non-musical mechanical aerospace foley.
             </p>
             <p class="justified-copy" style="margin-bottom:12px;">
-              Built for smooth sixty-frames-per-second orbital responsiveness with crash-safe local auto-saving, offline Orbital Solar Collector progression, two hundred fifty-two unique avionics modules, and respectful Google Play policy-compliant monetization.
+              Built for smooth sixty-frames-per-second orbital responsiveness with crash-safe local auto-saving, offline Orbital Solar Collector progression, two hundred fifty-two unique avionics modules, multi-part Station-Core bosses, and respectful Google Play policy-compliant monetization.
             </p>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
               <button class="hw-btn primary" id="about-rate">RATE APP</button>
@@ -1322,26 +1529,22 @@ export class OrbitalFoundryApp {
     };
   }
 
-  // ===========================================================================
-  // MODALS: ONBOARDING, DAILY REWARDS, OFFLINE COLLECTOR, REMOVE ADS, PAUSE, PRIVACY
-  // ===========================================================================
-
   private openOnboardingModal() {
     const slides = [
       {
-        kicker: 'BRIEFING 1 / 3 — ORBITAL STEERING',
+        kicker: 'BRIEFING 1 / 3 — ORBITAL STEERING & SURGE',
         title: 'Sunlit Precision Flight',
-        body: 'Glide one thumb anywhere across the orbital arena to steer your unmanned ceramic spacecraft through escalating sixty-second waves of rogue defense probes, iron asteroids, and colossal Station-Core Bosses. Your mounted weapon pods fire automatically whenever internal power pulses reach them.',
+        body: 'Glide one thumb anywhere across the orbital arena to steer your unmanned ceramic spacecraft through escalating waves of rogue probes, iron asteroids, and multi-part Station-Core Bosses. When your SURGE VENT switch hits 100%, tap it to unleash a full Mega-Volley and Cryo EMP bullet wipe.',
       },
       {
-        kicker: 'BRIEFING 2 / 3 — LIVE CIRCUIT WIRING',
-        title: 'Engineer Your Avionics Bus',
-        body: 'Between waves, open the machined aluminum Avionics Bay. Power pulses leave your Reactor Core along gold contact pins. Insert Splitters, three-pulse Capacitor Banks for colossal Mega-Discharges, Overclock Amplifiers, Cryo Heat-Sinks, and Loopback Relays to build devastating firing rhythms.',
+        kicker: 'BRIEFING 2 / 3 — LIVE DRAG-AND-WIRE BUS',
+        title: 'Engineer Your Avionics Grid',
+        body: 'Between waves, drag or tap modules across your machined aluminum backplane. Place Reactors on CORE bays (+25% pulse rate) and Weapons on POD hardpoints (+35% damage), balance heat near the 70%–95% Redline Sweet Spot (+45% power), and fuse identical chips up to Level 3.',
       },
       {
-        kicker: 'BRIEFING 3 / 3 — FOUNDRY MASTERY',
+        kicker: 'BRIEFING 3 / 3 — BOSS RELICS & FOUNDRY',
         title: 'Six Frames & 252 Modules',
-        body: 'Collect Titanium Scrap to fabricate six distinct Spacecraft Frames with completely different internal circuit board layouts, push through twenty Orbit Threat Ascension levels, and claim daily orbital supplies and passive Solar Collector Titanium whenever you return.',
+        body: 'Shatter Station-Core Bosses on Waves 5 and 10 to claim rule-changing golden Boss Telemetry Relics, choose strategic orbital sector routes between waves, unlock six distinct Spacecraft Frames, and claim daily orbital supplies and passive Solar Collector Titanium.',
       },
     ];
 
@@ -1357,7 +1560,7 @@ export class OrbitalFoundryApp {
           <div style="text-align:center;margin-bottom:8px;">
             <img src="./assets/brand/app_icon_192.png" alt="Orbital Foundry" style="width:62px;height:62px;border-radius:14px;box-shadow:0 4px 12px rgba(0,0,0,0.3);" />
           </div>
-          <div class="hw-kicker" style="text-align:center;">${sl.kicker}</div>
+          <div class="hw-kicker" style="justify-content:center;width:100%;">${sl.kicker}</div>
           <h3 class="hw-title" style="text-align:center;margin:4px 0 10px;">${sl.title}</h3>
           <p class="justified-copy" style="margin-bottom:14px;">${sl.body}</p>
           <div style="display:flex;gap:8px;">

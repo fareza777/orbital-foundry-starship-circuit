@@ -215,6 +215,22 @@ class AerospaceFoleyAudio {
     this.playFilteredNoise(boss ? 0.55 : 0.22, 'lowpass', boss ? 420 : 320, 55, boss ? 0.42 : 0.22, 1.0);
     this.playFilteredNoise(boss ? 0.42 : 0.16, 'bandpass', 1800, 420, boss ? 0.28 : 0.14, 1.3);
   }
+
+  /** Pneumatic ceramic bulkhead hatch slide & latch lock (Combat <-> Circuit Bay transition) */
+  playHatchTransition() {
+    if (!this.sfxEnabled || !this.ctx) return;
+    this.playFilteredNoise(0.18, 'bandpass', 1400, 520, 0.16, 1.4);
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.055, 'lowpass', 380, 120, 0.24, 1.8);
+    }, 155);
+  }
+
+  /** High-pressure Cryo EMP Thermal Vent & Capacitor Surge release */
+  playCryoVent() {
+    if (!this.sfxEnabled || !this.ctx) return;
+    this.playFilteredNoise(0.38, 'highpass', 3200, 680, 0.28, 1.1);
+    this.playFilteredNoise(0.24, 'lowpass', 260, 60, 0.34, 1.0);
+  }
 }
 
 export const foleyAudio = new AerospaceFoleyAudio();
