@@ -25,8 +25,12 @@ import {
   ORBIT_ROUTES,
   SHIP_FRAMES,
   SHIPS_BY_ID,
+  TECH_NODES_BY_ID,
+  TECH_TREE,
+  computeTechBonuses,
   getAscensionModifier,
   getDailyTelemetrySeed,
+  getWaveBalanceProfile,
   mulberry32,
 } from '../data/shipsAndModes';
 import { OrbitalCombatEngine, type CombatHudSnapshot, type CombatWaveResult } from '../engine/combatEngine';
@@ -42,7 +46,7 @@ import {
   saveActiveRun,
   type OfflineRewardSummary,
 } from '../services/saveSystem';
-import type { ActiveRunState, GameMode, ItemCategory, OrbitRouteId, PlacedChip, SaveState } from '../types';
+import type { ActiveRunState, GameMode, ItemCategory, OrbitRouteId, PlacedChip, SaveState, TechBranchId } from '../types';
 import { generateBlueprintCardBlob, type BlueprintSnapshot } from './blueprintCard';
 import { CircuitBayController, chipAtlasBgPos, patchAtlasBgPos } from './circuitBayUI';
 import { runDualSplashSequence } from './splashController';
@@ -86,6 +90,7 @@ export class OrbitalFoundryApp {
   private manualFilter: ItemCategory | 'all' = 'all';
   private manualSearch = '';
   private onboardingStep = 0;
+  private selectedTechBranch: TechBranchId = 'propulsion';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -95,6 +100,12 @@ export class OrbitalFoundryApp {
       this.activeRun.bossRelicIds = this.activeRun.bossRelicIds || [];
       this.activeRun.selectedRoute = this.activeRun.selectedRoute || 'standard';
       this.activeRun.routeChoices = this.activeRun.routeChoices || ['asteroid_belt', 'drone_convoy'];
+      this.activeRun.routeHistory = this.activeRun.routeHistory || [];
+      this.activeRun.unlockedSlots = this.activeRun.unlockedSlots || [];
+      this.activeRun.freeSocketDrills = this.activeRun.freeSocketDrills || 0;
+      this.activeRun.overclockLabCharges = this.activeRun.overclockLabCharges || 0;
+      this.activeRun.pityCounter = this.activeRun.pityCounter || 0;
+      this.activeRun.freeRerollUsedWave = this.activeRun.freeRerollUsedWave ?? -1;
     }
     this.applyTheme(this.save.settings.theme);
     foleyAudio.configure(this.save.settings.sfxEnabled, this.save.settings.ambientEnabled);
@@ -268,8 +279,22 @@ export class OrbitalFoundryApp {
     const dailySeed = getDailyTelemetrySeed();
     const dailyReady = this.isDailyRewardReady();
     const achReady = this.getClaimableAchievementCount();
-    const upg = this.save.hangarUpgrades;
-    const upgCost = (lv: number) => 55 + lv * 65;
+    const tech = computeTechBonuses(this.save);
+    const unlockedTech = new Set(this.save.unlockedTechNodes || []);
+
+    const effHull = ship.baseHull + tech.maxHullBonus;
+    const effShield = ship.baseShield + tech.maxShieldBonus;
+    const effSpdPct = Math.round(ship.baseSpeed * (100 + tech.moveSpeedPct));
+    const hullBarPct = Math.min(100, Math.round((effHull / 260) * 100));
+    const shdBarPct = Math.min(100, Math.round((effShield / 150) * 100));
+    const spdBarPct = Math.min(100, Math.round((effSpdPct / 135) * 100));
+
+    const branchCounts = {
+      propulsion: TECH_TREE.filter((n) => n.branch === 'propulsion' && unlockedTech.has(n.id)).length,
+      avionics: TECH_TREE.filter((n) => n.branch === 'avionics' && unlockedTech.has(n.id)).length,
+      logistics: TECH_TREE.filter((n) => n.branch === 'logistics' && unlockedTech.has(n.id)).length,
+    };
+    const branchNodes = TECH_TREE.filter((n) => n.branch === this.selectedTechBranch);
 
     const miniGridHtml = ship.layout
       .map((s) => {
@@ -309,12 +334,13 @@ export class OrbitalFoundryApp {
         </div>
 
         <div class="screen-scroll" style="display:flex;flex-direction:column;gap:6px;">
-          <!-- SPACECRAFT SHOWCASE WITH LIVE WEBGL2 TILT + 5x5 CHASSIS BLUEPRINT -->
+          <!-- SPACECRAFT SHOWCASE WITH LIVE WEBGL2 TILT + GANTRY SCAN + ANIMATED STAT BARS -->
           <div class="hw-panel compact">
             <div class="ship-showcase">
               <div class="ship-preview-box" title="Drag to tilt sunlit Normal-Map glints">
+                <div class="gantry-scan-line"></div>
                 <canvas id="hangar-gl-ship" width="224" height="224" style="width:104px;height:104px;cursor:grab;position:relative;z-index:2;"></canvas>
-                <span style="position:absolute;bottom:3px;right:5px;font-family:var(--font-mono);font-size:7.5px;color:#7dd3fc;opacity:0.8;z-index:3;">TILT 3D</span>
+                <span style="position:absolute;bottom:3px;right:5px;font-family:var(--font-mono);font-size:7.5px;color:#7dd3fc;opacity:0.85;z-index:3;">TILT 3D</span>
               </div>
               <div style="flex:1;min-width:0;">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
@@ -324,11 +350,23 @@ export class OrbitalFoundryApp {
                   </div>
                   <div class="hangar-mini-grid" title="Internal 5x5 Circuit Layout (Amber=CORE +25%, Orange=POD +35%)">${miniGridHtml}</div>
                 </div>
-                <p class="justified-copy" style="font-size:11px;margin-bottom:4px;">${ship.description}</p>
-                <div style="display:flex;gap:8px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;">
-                  <span>HULL ${ship.baseHull + upg.hullPlating * 18}</span>
-                  <span>SHD ${ship.baseShield}</span>
-                  <span>SPD ${Math.round(ship.baseSpeed * 100)}%</span>
+                <p class="justified-copy" style="font-size:10.5px;margin-bottom:5px;">${ship.description}</p>
+                <div class="hangar-stat-bars">
+                  <div class="hstat-row">
+                    <span>HULL</span>
+                    <div class="hstat-track"><div class="hstat-fill hull" style="width:${hullBarPct}%;"></div></div>
+                    <strong>${effHull}</strong>
+                  </div>
+                  <div class="hstat-row">
+                    <span>SHD</span>
+                    <div class="hstat-track"><div class="hstat-fill shd" style="width:${shdBarPct}%;"></div></div>
+                    <strong>${effShield}</strong>
+                  </div>
+                  <div class="hstat-row">
+                    <span>SPD</span>
+                    <div class="hstat-track"><div class="hstat-fill spd" style="width:${spdBarPct}%;"></div></div>
+                    <strong>${effSpdPct}%</strong>
+                  </div>
                 </div>
               </div>
             </div>
@@ -393,26 +431,38 @@ export class OrbitalFoundryApp {
             </div>
           </div>
 
-          <!-- FOUNDRY HANGAR UPGRADES -->
+          <!-- 18-NODE PERMANENT 3-BRANCH HANGAR ENGINEERING TECH TREE -->
           <div class="hw-panel compact">
-            <div class="hw-kicker" style="margin-bottom:4px;">FOUNDRY HANGAR UPGRADES</div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
-              ${(
-                [
-                  ['hullPlating', 'Hull Ceramic', `+${upg.hullPlating * 18} HP`],
-                  ['reactorOutput', 'Reactor Bus', `+${upg.reactorOutput * 6}% Hz`],
-                  ['scrapMagnet', 'Magnet Scoop', `+${upg.scrapMagnet * 16}px`],
-                  ['solarCollector', 'Offline Solar', `${36 + upg.solarCollector * 18} Ti/h`],
-                ] as const
-              )
-                .map(([key, label, val]) => {
-                  const lv = upg[key];
-                  const cost = upgCost(lv);
-                  const maxed = lv >= 5;
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
+              <div class="hw-kicker">ENGINEERING TECH TREE (${unlockedTech.size}/18)</div>
+              <span style="font-family:var(--font-mono);font-size:8.5px;color:var(--accent-cobalt);font-weight:700;">OFFLINE ${36 + tech.offlineRateBonus} Ti/h</span>
+            </div>
+            <div class="tech-branch-tabs">
+              <button class="tech-tab ${this.selectedTechBranch === 'propulsion' ? 'active' : ''}" data-tech-branch="propulsion">
+                HULL & RCS <span>${branchCounts.propulsion}/6</span>
+              </button>
+              <button class="tech-tab ${this.selectedTechBranch === 'avionics' ? 'active' : ''}" data-tech-branch="avionics">
+                AVIONICS <span>${branchCounts.avionics}/6</span>
+              </button>
+              <button class="tech-tab ${this.selectedTechBranch === 'logistics' ? 'active' : ''}" data-tech-branch="logistics">
+                SALVAGE <span>${branchCounts.logistics}/6</span>
+              </button>
+            </div>
+            <div class="tech-tree-grid">
+              ${branchNodes
+                .map((node) => {
+                  const isOwned = unlockedTech.has(node.id);
+                  const prereqMet = !node.requires || unlockedTech.has(node.requires);
+                  const canBuy = !isOwned && prereqMet && this.save.titaniumBank >= node.cost;
+                  const stateCls = isOwned ? 'owned' : prereqMet ? (canBuy ? 'available' : 'locked-cost') : 'locked-pre';
                   return `
-                  <button class="hw-btn sm" data-upg="${key}" ${maxed || this.save.titaniumBank < cost ? 'disabled' : ''} style="flex-direction:column;min-height:44px;gap:1px;">
-                    <span style="font-size:10px;">${label} Lv.${lv}/5</span>
-                    <span style="font-family:var(--font-mono);font-size:9px;opacity:0.85;">${maxed ? val + ' MAX' : `${val} • ${cost}T`}</span>
+                  <button class="tech-node-card ${stateCls}" data-tech-buy="${node.id}" ${!canBuy ? 'disabled' : ''}>
+                    <div class="tech-node-top">
+                      <span class="tech-code">${node.code}</span>
+                      <span class="tech-cost">${isOwned ? 'ONLINE ✓' : prereqMet ? `${node.cost} Ti` : `REQ ${TECH_NODES_BY_ID[node.requires!]?.code || ''}`}</span>
+                    </div>
+                    <div class="tech-node-name">${node.name}</div>
+                    <div class="tech-node-desc">${node.summary}</div>
                   </button>
                 `;
                 })
@@ -507,19 +557,30 @@ export class OrbitalFoundryApp {
       this.openDailyRewardsModal();
     };
 
-    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-upg]').forEach((btn) => {
+    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-tech-branch]').forEach((btn) => {
       btn.onclick = () => {
-        const key = btn.dataset.upg as keyof SaveState['hangarUpgrades'];
-        const lv = this.save.hangarUpgrades[key];
-        const cost = upgCost(lv);
-        if (lv < 5 && this.save.titaniumBank >= cost) {
-          this.save.titaniumBank -= cost;
-          this.save.hangarUpgrades[key] = lv + 1;
-          foleyAudio.playChipSnap();
-          nativeBridge.haptic('medium');
-          persistSave(this.save);
-          this.renderHangar();
-        }
+        this.selectedTechBranch = btn.dataset.techBranch as TechBranchId;
+        foleyAudio.playSwitchClick(false);
+        this.renderHangar();
+      };
+    });
+
+    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-tech-buy]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.techBuy!;
+        const node = TECH_NODES_BY_ID[id];
+        if (!node) return;
+        const owned = this.save.unlockedTechNodes || [];
+        if (owned.includes(id)) return;
+        if (node.requires && !owned.includes(node.requires)) return;
+        if (this.save.titaniumBank < node.cost) return;
+        this.save.titaniumBank -= node.cost;
+        this.save.unlockedTechNodes = [...owned, id];
+        foleyAudio.playFusionLock();
+        nativeBridge.haptic('heavy');
+        persistSave(this.save);
+        this.showToast(`Tech Unlocked: [${node.code}] ${node.name}!`);
+        this.renderHangar();
       };
     });
 
@@ -552,33 +613,103 @@ export class OrbitalFoundryApp {
   // RUN LIFECYCLE + CHIP FUSION + BOSS RELICS + HATCH TRANSITIONS
   // ===========================================================================
 
-  private generateDraftOffers(seed: number, wave: number, rareBoost = false): string[] {
+  /**
+   * Healthy Wave-Calibrated Avionics Bench Generator:
+   *  - Slot 1 (Waves 1-2): Always guarantees an affordable utility/logic/cooling chip (<=36 scrap)
+   *    so new players NEVER face an unaffordable first bench!
+   *  - Fusion Affinity: 30% chance to surface an upgradeable duplicate of an installed chip (< Lv.3)
+   *    so players naturally discover Lv.2 & Lv.3 Chip Fusion!
+   *  - Pity Timer: Guarantees an Epic/Legendary module after 3 dry benches/rerolls!
+   */
+  private generateDraftOffers(
+    seed: number,
+    wave: number,
+    rareBoost = false,
+    placedChips: PlacedChip[] = [],
+    pityCounter = 0
+  ): { offers: string[]; nextPity: number } {
     const rng = mulberry32((seed ^ (wave * 982451653)) >>> 0);
+    const tech = computeTechBonuses(this.save);
+    const rareBonus = (tech.rareOddsBonusPct || 0) / 100;
     const offers: string[] = [];
+
+    // 1. Wave 1-2 Healthy Opening Slot: Affordable Logic/Capacitor/Weapon <= 36 scrap!
+    if (wave <= 2) {
+      const affordable = ITEMS_CATALOG.filter(
+        (i) => i.cost <= 36 && (i.category === 'logic' || i.category === 'capacitor' || i.category === 'weapon')
+      );
+      const firstPick = affordable[Math.floor(rng() * affordable.length)];
+      if (firstPick) offers.push(firstPick.id);
+    }
+
+    // 2. Smart Fusion Affinity Slot (30% chance to offer an upgradeable duplicate < Lv.3!)
+    const fuseCandidates = placedChips.filter((c) => (c.level || 1) < 3 && ITEMS_BY_ID[c.itemId]);
+    if (fuseCandidates.length > 0 && rng() < 0.30 && offers.length < 3) {
+      const pick = fuseCandidates[Math.floor(rng() * fuseCandidates.length)];
+      if (pick && !offers.includes(pick.itemId)) {
+        offers.push(pick.itemId);
+      }
+    }
+
+    // 3. Pity-Protected Wave-Calibrated Rarity Rolls
+    let hasHighTier = offers.some((id) => {
+      const r = ITEMS_BY_ID[id]?.rarity;
+      return r === 'epic' || r === 'legendary';
+    });
+
     let guard = 0;
-    while (offers.length < 3 && guard < 120) {
+    while (offers.length < 3 && guard < 140) {
       guard++;
+      const forcePity = !hasHighTier && pityCounter >= 2 && offers.length === 2;
       const roll = rng();
-      const targetRarity =
-        (wave >= 7 || rareBoost) && roll < (rareBoost ? 0.28 : 0.22)
-          ? 'legendary'
-          : (wave >= 4 || rareBoost) && roll < (rareBoost ? 0.68 : 0.52)
-            ? 'epic'
-            : roll < 0.80
-              ? 'rare'
-              : 'common';
+      let targetRarity: 'common' | 'rare' | 'epic' | 'legendary';
+      if (forcePity) {
+        targetRarity = wave >= 6 && roll < 0.38 ? 'legendary' : 'epic';
+      } else if (wave <= 2) {
+        targetRarity = roll < 0.12 + rareBonus ? 'epic' : roll < 0.48 + rareBonus ? 'rare' : 'common';
+      } else if (wave <= 5) {
+        targetRarity =
+          roll < (rareBoost ? 0.14 : 0.06) + rareBonus * 0.5
+            ? 'legendary'
+            : roll < (rareBoost ? 0.52 : 0.32) + rareBonus
+              ? 'epic'
+              : roll < 0.78
+                ? 'rare'
+                : 'common';
+      } else {
+        targetRarity =
+          roll < (rareBoost ? 0.34 : 0.24) + rareBonus
+            ? 'legendary'
+            : roll < (rareBoost ? 0.74 : 0.62) + rareBonus
+              ? 'epic'
+              : 'rare';
+      }
       const pool = ITEMS_CATALOG.filter((i) => i.rarity === targetRarity);
       const pick = pool[Math.floor(rng() * pool.length)] || ITEMS_CATALOG[Math.floor(rng() * ITEMS_CATALOG.length)];
       if (pick && !offers.includes(pick.id)) {
         offers.push(pick.id);
+        if (pick.rarity === 'epic' || pick.rarity === 'legendary') hasHighTier = true;
       }
     }
-    return offers;
+
+    return {
+      offers,
+      nextPity: hasHighTier ? 0 : pityCounter + 1,
+    };
   }
 
-  private rollRouteChoices(seed: number, wave: number): OrbitRouteId[] {
+  private rollRouteChoices(seed: number, wave: number, hullRatio = 1.0): OrbitRouteId[] {
     const rng = mulberry32((seed ^ (wave * 1140071481)) >>> 0);
-    const pool: OrbitRouteId[] = ['asteroid_belt', 'drone_convoy', 'solar_flare'];
+    // Smart Catch-Up & Power-Spike Branching Orbit Nodes!
+    if (hullRatio < 0.68) {
+      const combatPool: OrbitRouteId[] = ['asteroid_belt', 'drone_convoy', 'solar_flare'];
+      return ['salvage_depot', combatPool[Math.floor(rng() * combatPool.length)]];
+    }
+    if (wave === 4 || wave === 6 || wave === 8 || (wave > 10 && wave % 3 === 1)) {
+      const combatPool: OrbitRouteId[] = ['asteroid_belt', 'drone_convoy', 'solar_flare'];
+      return ['overclock_lab', combatPool[Math.floor(rng() * combatPool.length)]];
+    }
+    const pool: OrbitRouteId[] = ['asteroid_belt', 'drone_convoy', 'solar_flare', 'salvage_depot'];
     const first = pool[Math.floor(rng() * pool.length)];
     const rest = pool.filter((r) => r !== first);
     const second = rest[Math.floor(rng() * rest.length)];
@@ -614,10 +745,12 @@ export class OrbitalFoundryApp {
     }));
     this.recordDiscovered(placedChips.map((c) => c.itemId));
 
-    const maxHull = ship.baseHull + this.save.hangarUpgrades.hullPlating * 18;
-    const offers = this.generateDraftOffers(seed, 1, false);
-    this.recordDiscovered(offers);
-    const routeChoices = this.rollRouteChoices(seed, 2);
+    const tech = computeTechBonuses(this.save);
+    const maxHull = ship.baseHull + tech.maxHullBonus;
+    const maxShield = ship.baseShield + tech.maxShieldBonus;
+    const draft = this.generateDraftOffers(seed, 1, false, placedChips, 0);
+    this.recordDiscovered(draft.offers);
+    const routeChoices = this.rollRouteChoices(seed, 2, 1.0);
 
     this.activeRun = {
       mode,
@@ -626,12 +759,12 @@ export class OrbitalFoundryApp {
       seed,
       wave: 1,
       maxWaves: mode === 'endless_orbit' ? 999 : 10,
-      scrap: 38,
+      scrap: 42 + tech.startingScrapBonus,
       solarCells: 0,
       hull: maxHull,
       maxHull,
-      shield: ship.baseShield,
-      maxShield: ship.baseShield,
+      shield: maxShield,
+      maxShield,
       placedChips,
       cargoChips: ['lg_17'],
       relicIds: [],
@@ -639,6 +772,12 @@ export class OrbitalFoundryApp {
       pendingBossRelicDraft: false,
       selectedRoute: 'standard',
       routeChoices,
+      routeHistory: [],
+      unlockedSlots: [],
+      freeSocketDrills: tech.freeSocketDrills,
+      overclockLabCharges: 0,
+      pityCounter: draft.nextPity,
+      freeRerollUsedWave: -1,
       shieldRebootUsed: false,
       extraDraftUsedWave: -1,
       enemiesDefeated: 0,
@@ -646,8 +785,8 @@ export class OrbitalFoundryApp {
       totalDamageDealt: 0,
       pulsesFired: 0,
       megaDischarges: 0,
-      rerollCost: 12,
-      draftOffers: offers,
+      rerollCost: 10,
+      draftOffers: draft.offers,
     };
 
     this.save.stats.runsStarted++;
@@ -702,6 +841,8 @@ export class OrbitalFoundryApp {
               <div class="meter-track"><div class="meter-fill boss" id="hud-boss-bar" style="width:100%;"></div></div>
             </div>
           </div>
+
+          <div class="combat-alert-banner" id="hud-alert-banner" style="display:none;"></div>
         </div>
 
         <!-- BOTTOM MINI CIRCUIT LIVE PULSE STRIP + ACTIVE SURGE / CRYO VENT SWITCH -->
@@ -746,6 +887,7 @@ export class OrbitalFoundryApp {
     const bossName = this.screenEl.querySelector('#hud-boss-name') as HTMLElement;
     const bossPct = this.screenEl.querySelector('#hud-boss-pct') as HTMLElement;
     const bossBar = this.screenEl.querySelector('#hud-boss-bar') as HTMLElement;
+    const alertBannerEl = this.screenEl.querySelector('#hud-alert-banner') as HTMLElement;
     const rebootBtn = this.screenEl.querySelector('#btn-shield-reboot') as HTMLButtonElement;
     const surgeBtn = this.screenEl.querySelector('#btn-surge-vent') as HTMLButtonElement;
     const surgeFill = this.screenEl.querySelector('#surge-fill') as HTMLElement;
@@ -778,12 +920,19 @@ export class OrbitalFoundryApp {
 
       if (snap.bossName) {
         bossPanel.style.display = 'block';
-        bossName.textContent = `${snap.bossName}${snap.bossPylonsLeft > 0 ? ` • ${snap.bossPylonsLeft} PYLONS` : ' • CORE EXPOSED!'}`;
+        bossName.textContent = `${snap.bossName}${snap.bossStatusHint ? ` • ${snap.bossStatusHint}` : ''}`;
         const bp = Math.round(snap.bossHpRatio * 100);
         bossPct.textContent = `${bp}%`;
         bossBar.style.width = `${bp}%`;
       } else {
         bossPanel.style.display = 'none';
+      }
+
+      if (snap.alertBanner) {
+        alertBannerEl.textContent = snap.alertBanner;
+        alertBannerEl.style.display = 'block';
+      } else {
+        alertBannerEl.style.display = 'none';
       }
 
       // Active Tactical Switch (SURGE / CRYO VENT)
@@ -807,6 +956,7 @@ export class OrbitalFoundryApp {
       theme: this.save.settings.theme,
       reducedFlash: this.save.settings.reducedFlash,
       hangarUpgrades: this.save.hangarUpgrades,
+      techBonuses: computeTechBonuses(this.save),
       onHudUpdate,
       onWaveFinish,
     });
@@ -856,8 +1006,11 @@ export class OrbitalFoundryApp {
     this.save.stats.titaniumCollected += res.scrapEarned;
 
     if (res.outcome === 'wave_cleared') {
+      const tech = computeTechBonuses(this.save);
+      const waveProf = getWaveBalanceProfile(run.wave);
       const defeatedBossThisWave = res.bossesDefeated > 0;
-      const prevRouteBoost = ORBIT_ROUTES[run.selectedRoute || 'standard']?.rareDraftBoost || false;
+      const chosenRoute = ORBIT_ROUTES[run.selectedRoute || 'standard'];
+      const prevRouteBoost = chosenRoute?.rareDraftBoost || false;
 
       this.save.stats.wavesCleared++;
       if (run.mode === 'endless_orbit' && run.wave > this.save.stats.highestEndlessWave) {
@@ -871,33 +1024,64 @@ export class OrbitalFoundryApp {
         }
       }
 
+      run.routeHistory = [...(run.routeHistory || []), run.selectedRoute || 'standard'];
+      // Apply Salvage Depot / Overclock Lab & Mini-Boss progression rewards cleanly!
+      if (chosenRoute?.instantBonusScrap) {
+        run.scrap += chosenRoute.instantBonusScrap;
+      }
+      if (chosenRoute?.grantFreeOverclock) {
+        run.overclockLabCharges = (run.overclockLabCharges || 0) + 1;
+        run.freeSocketDrills = (run.freeSocketDrills || 0) + 1;
+      }
+      if (defeatedBossThisWave && waveProf.isMiniBoss) {
+        // Mini-Bosses grant a free Overclock Lab LV+1 charge + bonus scrap!
+        run.overclockLabCharges = (run.overclockLabCharges || 0) + 1;
+      }
+
       run.wave++;
-      run.hull = Math.min(run.maxHull, run.hull + Math.round(run.maxHull * 0.16));
+      const healPct = tech.interWaveHealPct + (chosenRoute?.instantHullHealPct || 0);
+      run.hull = Math.min(run.maxHull, run.hull + Math.round(run.maxHull * (healPct / 100)));
+      run.shield = run.maxShield;
       run.rerollCost = 10 + run.wave * 2;
-      run.draftOffers = this.generateDraftOffers(run.seed, run.wave, prevRouteBoost || defeatedBossThisWave);
-      run.routeChoices = this.rollRouteChoices(run.seed, run.wave);
+      const draft = this.generateDraftOffers(
+        run.seed,
+        run.wave,
+        prevRouteBoost || defeatedBossThisWave,
+        run.placedChips,
+        run.pityCounter || 0
+      );
+      run.draftOffers = draft.offers;
+      run.pityCounter = draft.nextPity;
+      run.routeChoices = this.rollRouteChoices(run.seed, run.wave, run.hull / Math.max(1, run.maxHull));
       run.selectedRoute = run.routeChoices[0];
-      if (defeatedBossThisWave) {
+      if (defeatedBossThisWave && !waveProf.isMiniBoss) {
         run.pendingBossRelicDraft = true;
       }
       this.recordDiscovered(run.draftOffers);
 
       persistSave(this.save);
       saveActiveRun(run);
-      this.showToast(`Wave ${run.wave - 1} Cleared! +${res.scrapEarned} Titanium Scrap`);
+      const extraNote = chosenRoute?.grantFreeOverclock
+        ? ' • +1 LAB LV+1 & FREE DRILL!'
+        : defeatedBossThisWave && waveProf.isMiniBoss
+          ? ' • MINI-BOSS CLEAR: +1 LAB LV+1!'
+          : '';
+      this.showToast(`Wave ${run.wave - 1} Cleared! +${res.scrapEarned} Scrap${extraNote}`);
       this.navigateWithHatch('circuit');
       return;
     }
 
     // End of Run (Victory or Defeat)
+    const tech = computeTechBonuses(this.save);
     const won = res.outcome === 'victory';
     if (won) {
       this.save.stats.runsWon++;
       this.save.stats.wavesCleared++;
     }
     const ascMod = getAscensionModifier(run.ascension);
+    const bossTi = run.bossesDefeated * 34 * (1 + tech.bossMetaTiBonusPct / 100);
     const metaTitanium = Math.round(
-      (run.wave * 14 + run.bossesDefeated * 38 + (won ? 85 : 10)) * (1 + ascMod.titaniumBonusPct / 100)
+      (run.wave * 15 + bossTi + (won ? 80 : 12)) * (1 + (ascMod.titaniumBonusPct + tech.scrapYieldPct) / 100)
     );
     this.save.titaniumBank += metaTitanium;
 
@@ -945,43 +1129,61 @@ export class OrbitalFoundryApp {
       return;
     }
     const run = this.activeRun;
+    const tech = computeTechBonuses(this.save);
     this.circuitBay = new CircuitBayController({
       host: this.screenEl,
       run,
       hangarReactorLevel: this.save.hangarUpgrades.reactorOutput,
+      techBonuses: tech,
       onRunChanged: () => saveActiveRun(run),
       onLaunchWave: () => {
         saveActiveRun(run);
         this.navigateWithHatch('combat');
       },
       onRerollDraft: () => {
-        if (run.scrap < run.rerollCost) return;
-        run.scrap -= run.rerollCost;
-        run.rerollCost += 6;
-        run.draftOffers = this.generateDraftOffers((run.seed + Date.now()) >>> 0, run.wave, false);
+        const isFree = tech.freeFirstReroll && run.freeRerollUsedWave !== run.wave;
+        if (!isFree && run.scrap < run.rerollCost) return;
+        if (isFree) {
+          run.freeRerollUsedWave = run.wave;
+        } else {
+          run.scrap -= run.rerollCost;
+          run.rerollCost += 6;
+        }
+        const draft = this.generateDraftOffers(
+          (run.seed + Date.now()) >>> 0,
+          run.wave,
+          false,
+          run.placedChips,
+          run.pityCounter || 0
+        );
+        run.draftOffers = draft.offers;
+        run.pityCounter = draft.nextPity;
         this.recordDiscovered(run.draftOffers);
         foleyAudio.playSwitchClick(true);
         saveActiveRun(run);
         persistSave(this.save);
-        this.circuitBay?.refresh();
+        this.circuitBay?.refresh(true);
       },
       onBuyOffer: (idx) => {
         const itemId = run.draftOffers[idx];
         const def = itemId ? ITEMS_BY_ID[itemId] : null;
         if (!def) return;
-        if (run.scrap < def.cost) {
-          this.showToast(`Need ${def.cost} Titanium Scrap (have ${run.scrap})`);
+        const price = Math.max(8, Math.round(def.cost * (1 - (tech.benchDiscountPct || 0) / 100)));
+        if (run.scrap < price) {
+          this.showToast(`Need ${price} Titanium Scrap (have ${run.scrap})`);
           return;
         }
-        run.scrap -= def.cost;
+        run.scrap -= price;
         run.draftOffers[idx] = '';
 
+        let fusedCell: { x: number; y: number; label: string } | undefined;
         // Auto-Fusion if an identical installed chip (< Lv.3) already exists on the grid!
         const match = run.placedChips.find((c) => c.itemId === def.id && (c.level || 1) < 3);
         if (match) {
           match.level = (match.level || 1) + 1;
+          fusedCell = { x: match.x, y: match.y, label: `LV.${match.level} +45%` };
           this.showToast(`FUSED ${def.name} → LV.${match.level} (+45% Power)!`);
-          foleyAudio.playChipSnap();
+          foleyAudio.playFusionLock();
           nativeBridge.haptic('heavy');
         } else if (def.category === 'relic') {
           run.relicIds.push(def.id);
@@ -996,7 +1198,7 @@ export class OrbitalFoundryApp {
         nativeBridge.haptic('medium');
         saveActiveRun(run);
         persistSave(this.save);
-        this.circuitBay?.refresh();
+        this.circuitBay?.refresh(false, fusedCell);
       },
       onRequestExtraDraftAd: async () => {
         const res = await nativeBridge.showRewarded('Extra Avionics Chip Draft');

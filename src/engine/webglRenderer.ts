@@ -29,6 +29,7 @@ export interface SpriteDrawCmd {
   w: number;
   h: number;
   rot: number;
+  bankRoll?: number; // -1..1 2.5D roll banking foreshortening + Normal-Map light shift!
   alpha?: number;
   flash?: number;
   heatGlow?: number;
@@ -63,12 +64,15 @@ const SPRITE_KEYS = [
   'enemy_drone_interceptor',
   'enemy_shield_relay',
   'enemy_mortar_barge',
+  'enemy_cargo_freighter',
   'asteroid_1',
   'asteroid_2',
   'asteroid_3',
   'debris_panel',
+  'boss_aegis_carrier',
   'boss_foundry_core',
   'boss_helios_array',
+  'boss_zenith_ring',
   'pickup_titanium',
   'pickup_solar_cell',
 ] as const;
@@ -82,6 +86,7 @@ uniform vec2 u_resolution;
 uniform vec2 u_center;
 uniform vec2 u_size;
 uniform float u_rot;
+uniform float u_bankRoll;
 
 out vec2 v_uv;
 out vec2 v_screenPos;
@@ -90,6 +95,10 @@ void main() {
   float c = cos(u_rot);
   float s = sin(u_rot);
   vec2 scaled = a_pos * u_size;
+  // True 2.5D Roll/Bank Perspective Illusion: foreshorten lateral wings & subtle 3D wing sweep!
+  float absBank = abs(u_bankRoll);
+  scaled.x *= (1.0 - absBank * 0.22);
+  scaled.y += scaled.x * u_bankRoll * 0.08;
   vec2 rotated = vec2(scaled.x * c - scaled.y * s, scaled.x * s + scaled.y * c);
   vec2 px = u_center + rotated;
   v_screenPos = px;
@@ -108,6 +117,7 @@ uniform sampler2D u_albedo;
 uniform sampler2D u_normal;
 uniform sampler2D u_orm;
 uniform float u_rot;
+uniform float u_bankRoll;
 uniform float u_alpha;
 uniform float u_flash;
 uniform float u_heatGlow;
@@ -156,6 +166,13 @@ void main() {
     nSample.x * s + nSample.y * c,
     max(0.15, nSample.z)
   ));
+  // Shift surface normal in 3D space during banking rolls so sunlight sweeps realistically across tilted wings!
+  if (abs(u_bankRoll) > 0.005) {
+    float br = u_bankRoll * 0.44;
+    float cb = cos(br);
+    float sb = sin(br);
+    N = normalize(vec3(N.x * cb + N.z * sb, N.y, max(0.12, -N.x * sb + N.z * cb)));
+  }
 
   vec3 Lsun = normalize(u_sunDir);
   vec3 Learth = normalize(vec3(0.55, -0.45, 0.70));
@@ -275,6 +292,7 @@ export class OrbitalPBRRenderer {
         'u_center',
         'u_size',
         'u_rot',
+        'u_bankRoll',
         'u_albedo',
         'u_normal',
         'u_orm',
@@ -419,6 +437,7 @@ export class OrbitalPBRRenderer {
     gl.uniform2f(this.uniforms.u_center, cmd.x, cmd.y);
     gl.uniform2f(this.uniforms.u_size, cmd.w, cmd.h);
     gl.uniform1f(this.uniforms.u_rot, cmd.rot);
+    gl.uniform1f(this.uniforms.u_bankRoll, cmd.bankRoll ?? 0.0);
     gl.uniform1f(this.uniforms.u_alpha, cmd.alpha ?? 1.0);
     gl.uniform1f(this.uniforms.u_flash, cmd.flash ?? 0.0);
     gl.uniform1f(this.uniforms.u_heatGlow, cmd.heatGlow ?? 0.0);
@@ -467,12 +486,16 @@ export class HangarShipPreviewGL {
   private rafId = 0;
   private tiltX = 0;
   private tiltY = 0;
+  private velX = 0;
+  private velY = 0;
   private targetTiltX = 0;
   private targetTiltY = 0;
   private dragging = false;
   private lastPx = 0;
   private lastPy = 0;
   private t0 = performance.now();
+  private onMoveBound!: (e: PointerEvent) => void;
+  private onUpBound!: () => void;
 
   constructor(canvas: HTMLCanvasElement, spriteKey: string, darkMode: boolean) {
     this.canvas = canvas;
@@ -520,7 +543,7 @@ export class HangarShipPreviewGL {
     this.vao = vao;
 
     for (const n of [
-      'u_resolution', 'u_center', 'u_size', 'u_rot', 'u_albedo', 'u_normal', 'u_orm',
+      'u_resolution', 'u_center', 'u_size', 'u_rot', 'u_bankRoll', 'u_albedo', 'u_normal', 'u_orm',
       'u_alpha', 'u_flash', 'u_heatGlow', 'u_tint', 'u_darkMode', 'u_sunDir',
       'u_pt0', 'u_ptCol0', 'u_pt1', 'u_ptCol1', 'u_pt2', 'u_ptCol2',
     ]) {
@@ -548,29 +571,40 @@ export class HangarShipPreviewGL {
       this.lastPx = e.clientX;
       this.lastPy = e.clientY;
     });
-    window.addEventListener('pointermove', (e) => {
+    this.onMoveBound = (e: PointerEvent) => {
       if (!this.dragging) return;
-      const dx = (e.clientX - this.lastPx) * 0.015;
-      const dy = (e.clientY - this.lastPy) * 0.015;
+      const dx = (e.clientX - this.lastPx) * 0.017;
+      const dy = (e.clientY - this.lastPy) * 0.017;
       this.lastPx = e.clientX;
       this.lastPy = e.clientY;
-      this.targetTiltX = Math.max(-0.9, Math.min(0.9, this.targetTiltX + dx));
-      this.targetTiltY = Math.max(-0.9, Math.min(0.9, this.targetTiltY + dy));
-    });
-    window.addEventListener('pointerup', () => {
+      this.targetTiltX = Math.max(-0.95, Math.min(0.95, this.targetTiltX + dx));
+      this.targetTiltY = Math.max(-0.95, Math.min(0.95, this.targetTiltY + dy));
+    };
+    this.onUpBound = () => {
       this.dragging = false;
-    });
+    };
+    window.addEventListener('pointermove', this.onMoveBound);
+    window.addEventListener('pointerup', this.onUpBound);
+    window.addEventListener('pointercancel', this.onUpBound);
   }
 
   private start() {
+    let lastTs = performance.now();
     const loop = (ts: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) * 0.001));
+      lastTs = ts;
       const elapsed = (ts - this.t0) * 0.001;
       if (!this.dragging) {
-        this.targetTiltX *= 0.96;
-        this.targetTiltY *= 0.96;
+        this.targetTiltX = 0;
+        this.targetTiltY = 0;
       }
-      this.tiltX += (this.targetTiltX - this.tiltX) * 0.14;
-      this.tiltY += (this.targetTiltY - this.tiltY) * 0.14;
+      // Crisp underdamped spring inertia so releasing a tilt snaps smoothly back with aerospace weight!
+      const k = this.dragging ? 120 : 42;
+      const damp = this.dragging ? 16 : 6.8;
+      this.velX += ((this.targetTiltX - this.tiltX) * k - this.velX * damp) * dt;
+      this.velY += ((this.targetTiltY - this.tiltY) * k - this.velY * damp) * dt;
+      this.tiltX += this.velX * dt;
+      this.tiltY += this.velY * dt;
 
       if (this.gl && this.prog && this.vao) {
         if (!this.texAlb) this.uploadTextures();
@@ -586,17 +620,18 @@ export class HangarShipPreviewGL {
           gl.uniform2f(this.uniforms.u_resolution, w, h);
           gl.uniform1f(this.uniforms.u_darkMode, this.darkMode ? 0.65 : 0.0);
           // Sweeping orbital sunlight glint + interactive finger tilt!
-          const sx = Math.sin(elapsed * 0.95) * 0.65 + this.tiltX;
-          const sy = Math.cos(elapsed * 0.72) * 0.48 - this.tiltY;
+          const sx = Math.sin(elapsed * 0.95) * 0.62 + this.tiltX;
+          const sy = Math.cos(elapsed * 0.72) * 0.46 - this.tiltY;
           gl.uniform3f(this.uniforms.u_sunDir, sx, sy, 0.72);
           gl.uniform1i(this.uniforms.u_albedo, 0);
           gl.uniform1i(this.uniforms.u_normal, 1);
           gl.uniform1i(this.uniforms.u_orm, 2);
-          // Subtle warm gold rim light glinting across the showcase
+          // Warm orbital sun rim light + animated cyan gantry telemetry scanlight!
           gl.uniform3f(this.uniforms.u_pt0, w * 0.5 + sx * 90, h * 0.5 - sy * 70, w * 1.1);
           gl.uniform3f(this.uniforms.u_ptCol0, 0.95, 0.78, 0.36);
-          gl.uniform3f(this.uniforms.u_pt1, 0, 0, 0);
-          gl.uniform3f(this.uniforms.u_ptCol1, 0, 0, 0);
+          const scanY = ((elapsed * 0.55) % 1.4 - 0.2) * h;
+          gl.uniform3f(this.uniforms.u_pt1, w * 0.5, scanY, w * 0.65);
+          gl.uniform3f(this.uniforms.u_ptCol1, 0.22, 0.72, 0.98);
           gl.uniform3f(this.uniforms.u_pt2, 0, 0, 0);
           gl.uniform3f(this.uniforms.u_ptCol2, 0, 0, 0);
 
@@ -610,7 +645,8 @@ export class HangarShipPreviewGL {
           const bob = Math.sin(elapsed * 2.1) * 5;
           gl.uniform2f(this.uniforms.u_center, w * 0.5, h * 0.5 + bob);
           gl.uniform2f(this.uniforms.u_size, w * 0.88, h * 0.88);
-          gl.uniform1f(this.uniforms.u_rot, this.tiltX * 0.28 + Math.sin(elapsed * 1.1) * 0.05);
+          gl.uniform1f(this.uniforms.u_rot, this.tiltX * 0.22 + Math.sin(elapsed * 1.1) * 0.045);
+          gl.uniform1f(this.uniforms.u_bankRoll, this.tiltX * 0.85);
           gl.uniform1f(this.uniforms.u_alpha, 1.0);
           gl.uniform1f(this.uniforms.u_flash, 0.0);
           gl.uniform1f(this.uniforms.u_heatGlow, 0.0);
@@ -625,5 +661,8 @@ export class HangarShipPreviewGL {
 
   destroy() {
     cancelAnimationFrame(this.rafId);
+    window.removeEventListener('pointermove', this.onMoveBound);
+    window.removeEventListener('pointerup', this.onUpBound);
+    window.removeEventListener('pointercancel', this.onUpBound);
   }
 }

@@ -1,23 +1,22 @@
 /**
- * Orbital Foundry: Starship Circuit — AAA v3 Interactive Drag-and-Wire Avionics Bay
+ * Orbital Foundry: Starship Circuit — AAA v4 Tactile Drag-and-Wire Avionics Bay
  *
- * Upgraded Features (P1 + P2 + P3):
- *  - Live Simulated DPS Readout (`EST. DPS`) + `WEAPONS: X/Y` + Thermal Balance
- *  - Direct 1-Thumb Pointer Drag-and-Drop across the 5x5 grid AND from Cargo Bay with
- *    Live Ghost Wire Preview (shows glowing cyan connections before you drop!)
- *  - Tap-to-Select, Tap-to-Rotate 90°, & Smart Auto-Wire (`AUTO-WIRE`) button
- *  - Real Hardpoint Slot Bonus Badges (`CORE +25%`, `POD +35%`), Chip Fusion (`LV.2`/`LV.3`),
- *    Blinking Red `NO PWR` LED on unpowered weapons, Grade Badges & Synergy Color Strips
- *  - Chip Fusion Upgrade right inside Foundry Bench (`FUSE → LV.2` without using a slot!)
- *  - Between-Wave Orbit Sector Route Selector (`+45% SCRAP`, `EPIC BENCH`, `2x SOLAR/SHD`)
+ * v4 Flagship Upgrades:
+ *  - PCB Node Pulse Recoil & Solder-Pin Spark Flash synchronized at 60 FPS with live pulses
+ *  - Mechanical Snap-In Spring Overshoot + Gold Pin Weld Sparks on drop / rotate / drill
+ *  - Dramatic Chip Fusion & Overclock Lab Convergence Ring VFX (`+45% POWER` gold burst)
+ *  - Staggered Fabrication Card Deal Animation (`0ms / 65ms / 130ms`) on open & Reroll
+ *  - Visual Branching Orbital Trajectory Map (`LEO -> MEO -> GEO`) showing Wave milestones & next nodes
+ *  - Mid-Run Chassis Socket Drilling (`#` blocked tiles unlocked via Free Drill or 34 Scrap!)
+ *  - Overclock Lab Free Upgrade (`LAB LV+1`) + Healthy Economy Discount & Free First Reroll
  */
 
 import { ITEMS_BY_ID, SYNERGY_INFO } from '../data/itemsCatalog';
-import { BOSS_RELICS_BY_ID, ORBIT_ROUTES, SHIPS_BY_ID } from '../data/shipsAndModes';
+import { BOSS_RELICS_BY_ID, ORBIT_ROUTES, SHIPS_BY_ID, getWaveBalanceProfile } from '../data/shipsAndModes';
 import { CircuitSimulator, getWorldOutPorts } from '../engine/circuitEngine';
 import { foleyAudio } from '../services/audioEngine';
 import { nativeBridge } from '../services/nativeBridge';
-import type { ActiveRunState, Direction, ItemDef, OrbitRouteId, PlacedChip } from '../types';
+import type { ActiveRunState, Direction, ItemDef, OrbitRouteId, PlacedChip, TechBonuses } from '../types';
 
 const DIR_DX = [0, 1, 0, -1];
 const DIR_DY = [-1, 0, 1, 0];
@@ -61,10 +60,29 @@ interface DragState {
   ghostEl: HTMLElement | null;
 }
 
+interface PcbSpark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface FusionRingEffect {
+  gx: number;
+  gy: number;
+  label: string;
+  color: string;
+  ttl: number;
+  maxTtl: number;
+}
+
 export class CircuitBayController {
   private host: HTMLElement;
   private run: ActiveRunState;
-  private hangarReactorLevel: number;
+  private tech?: TechBonuses;
   private sim: CircuitSimulator;
   private onRunChanged: () => void;
   private onLaunchWave: () => void;
@@ -75,12 +93,17 @@ export class CircuitBayController {
 
   private selectedCell: { x: number; y: number } | null = null;
   private selectedCargoIdx: number | null = null;
+  private lastSnappedCell: string | null = null;
+  private dealAnimGen = 1;
   private drag: DragState | null = null;
   private rafId = 0;
   private lastTs = 0;
   private simSec = 0;
   private traceCanvas: HTMLCanvasElement | null = null;
   private gridEl: HTMLElement | null = null;
+
+  private sparks: PcbSpark[] = [];
+  private fusionRings: FusionRingEffect[] = [];
 
   private boundPtrMove: (e: PointerEvent) => void;
   private boundPtrUp: (e: PointerEvent) => void;
@@ -89,6 +112,7 @@ export class CircuitBayController {
     host: HTMLElement;
     run: ActiveRunState;
     hangarReactorLevel: number;
+    techBonuses?: TechBonuses;
     onRunChanged: () => void;
     onLaunchWave: () => void;
     onRequestExtraDraftAd: () => Promise<string | null>;
@@ -98,7 +122,7 @@ export class CircuitBayController {
   }) {
     this.host = opts.host;
     this.run = opts.run;
-    this.hangarReactorLevel = opts.hangarReactorLevel;
+    this.tech = opts.techBonuses;
     this.onRunChanged = opts.onRunChanged;
     this.onLaunchWave = opts.onLaunchWave;
     this.onRequestExtraDraftAd = opts.onRequestExtraDraftAd;
@@ -110,7 +134,9 @@ export class CircuitBayController {
       opts.run.placedChips,
       opts.run.relicIds,
       opts.hangarReactorLevel,
-      opts.run.bossRelicIds || []
+      opts.run.bossRelicIds || [],
+      opts.run.unlockedSlots || [],
+      opts.techBonuses
     );
 
     this.boundPtrMove = (e) => this.handleDragMove(e);
@@ -119,7 +145,7 @@ export class CircuitBayController {
     window.addEventListener('pointerup', this.boundPtrUp);
     window.addEventListener('pointercancel', this.boundPtrUp);
 
-    this.render();
+    this.render(true);
     this.startLoop();
   }
 
@@ -131,14 +157,66 @@ export class CircuitBayController {
     if (this.drag?.ghostEl) this.drag.ghostEl.remove();
   }
 
-  refresh() {
-    this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
-    this.render();
+  refresh(triggerDealAnim = false, fusedCell?: { x: number; y: number; label: string }) {
+    this.sim.syncLoadout(
+      this.run.placedChips,
+      this.run.relicIds,
+      this.run.bossRelicIds || [],
+      this.run.unlockedSlots || []
+    );
+    if (fusedCell) {
+      this.triggerFusionVfx(fusedCell.x, fusedCell.y, fusedCell.label, '#FACC15');
+    }
+    this.render(triggerDealAnim);
+  }
+
+  getChipCost(item: ItemDef): number {
+    const disc = this.tech?.benchDiscountPct || 0;
+    return Math.max(8, Math.round(item.cost * (1 - disc / 100)));
+  }
+
+  isFreeRerollAvailable(): boolean {
+    return !!this.tech?.freeFirstReroll && this.run.freeRerollUsedWave !== this.run.wave;
   }
 
   private getSelectedPlaced(): PlacedChip | null {
     if (!this.selectedCell) return null;
     return this.run.placedChips.find((c) => c.x === this.selectedCell!.x && c.y === this.selectedCell!.y) || null;
+  }
+
+  private spawnPinWeldSparks(gx: number, gy: number, count = 12, color = '#FACC15') {
+    const cv = this.traceCanvas;
+    if (!cv) return;
+    const cellW = cv.width / 5;
+    const cellH = cv.height / 5;
+    const cx = (gx + 0.5) * cellW;
+    const cy = (gy + 0.5) * cellH;
+    const corners = [
+      [-0.36, -0.36],
+      [0.36, -0.36],
+      [-0.36, 0.36],
+      [0.36, 0.36],
+    ];
+    for (let i = 0; i < count; i++) {
+      const c = corners[i % 4];
+      const ang = Math.atan2(c[1], c[0]) + (Math.random() - 0.5) * 1.1;
+      const spd = 45 + Math.random() * 95;
+      this.sparks.push({
+        x: cx + c[0] * cellW,
+        y: cy + c[1] * cellH,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: i % 3 === 0 ? '#38BDF8' : color,
+        life: 0.24 + Math.random() * 0.18,
+        maxLife: 0.42,
+      });
+    }
+  }
+
+  private triggerFusionVfx(gx: number, gy: number, label: string, color = '#FACC15') {
+    this.fusionRings.push({ gx, gy, label, color, ttl: 0.65, maxTtl: 0.65 });
+    this.spawnPinWeldSparks(gx, gy, 22, color);
+    this.lastSnappedCell = `${gx},${gy}`;
   }
 
   private startLoop() {
@@ -148,6 +226,21 @@ export class CircuitBayController {
       this.lastTs = ts;
       this.simSec += dt;
       this.sim.step(dt, this.simSec, true);
+
+      for (let i = this.sparks.length - 1; i >= 0; i--) {
+        const sp = this.sparks[i];
+        sp.life -= dt;
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.vx *= 0.92;
+        sp.vy *= 0.92;
+        if (sp.life <= 0) this.sparks.splice(i, 1);
+      }
+      for (let i = this.fusionRings.length - 1; i >= 0; i--) {
+        this.fusionRings[i].ttl -= dt;
+        if (this.fusionRings[i].ttl <= 0) this.fusionRings.splice(i, 1);
+      }
+
       this.drawTraceCanvas();
       this.rafId = requestAnimationFrame(loop);
     };
@@ -196,7 +289,6 @@ export class CircuitBayController {
       this.drag.ghostEl.style.left = `${e.clientX}px`;
       this.drag.ghostEl.style.top = `${e.clientY}px`;
     }
-    // Locate hovered 5x5 cell for live ghost wire preview!
     if (this.gridEl) {
       const rect = this.gridEl.getBoundingClientRect();
       if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
@@ -214,13 +306,11 @@ export class CircuitBayController {
     const d = this.drag;
     this.drag = null;
     if (d.ghostEl) d.ghostEl.remove();
-    if (!d.started) return; // Let normal click handler handle tap!
+    if (!d.started) return;
 
     if (d.hoverCell) {
       const { x, y } = d.hoverCell;
-      const ship = SHIPS_BY_ID[this.run.shipId] || SHIPS_BY_ID.delta_interceptor;
-      const slot = ship.layout.find((s) => s.x === x && s.y === y);
-      if (slot && slot.kind !== 'blocked') {
+      if (this.sim.getSlotKind(x, y) !== 'blocked') {
         if (d.sourceKind === 'cargo' && d.cargoIdx !== undefined) {
           this.selectedCargoIdx = d.cargoIdx;
           this.selectedCell = null;
@@ -234,7 +324,6 @@ export class CircuitBayController {
     }
   }
 
-  /** Smart Auto-Orient: rotates selected chip to point outputs toward the most adjacent chips */
   private smartAutoOrient(chip: PlacedChip) {
     const def = ITEMS_BY_ID[chip.itemId];
     if (!def) return;
@@ -258,11 +347,13 @@ export class CircuitBayController {
       }
     }
     chip.rot = bestRot;
+    this.lastSnappedCell = `${chip.x},${chip.y}`;
+    this.spawnPinWeldSparks(chip.x, chip.y, 12, '#38BDF8');
     foleyAudio.playChipSnap();
     nativeBridge.haptic('light');
-    this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+    this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
     this.onRunChanged();
-    this.render();
+    this.render(false);
   }
 
   private drawTraceCanvas() {
@@ -327,11 +418,41 @@ export class CircuitBayController {
       }
     }
 
-    // 2. LIVE GHOST WIRE PREVIEW WHILE DRAGGING A CHIP OVER A SOCKET!
+    // 2. LIVE NODE RECOIL & SOLDER-PIN FLASH WHEN PULSES TRAVERSE CHIPS!
+    for (const chip of this.run.placedChips) {
+      const age = this.simSec - (chip.lastPulseAt || -9);
+      if (age >= 0 && age < 0.17) {
+        const t = 1 - age / 0.17;
+        const x0 = chip.x * cellW + 3;
+        const y0 = chip.y * cellH + 3;
+        const bw = cellW - 6;
+        const bh = cellH - 6;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(253, 224, 71, ${t * 0.82})`;
+        ctx.lineWidth = 1.5 + t * 1.6;
+        ctx.strokeRect(x0 - t * 1.8, y0 - t * 1.8, bw + t * 3.6, bh + t * 3.6);
+        // 4 glowing gold corner solder pins!
+        ctx.fillStyle = `rgba(255, 251, 210, ${t * 0.95})`;
+        for (const [px, py] of [
+          [x0 + 2, y0 + 2],
+          [x0 + bw - 2, y0 + 2],
+          [x0 + 2, y0 + bh - 2],
+          [x0 + bw - 2, y0 + bh - 2],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(px, py, 2.0 + t * 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    // 3. LIVE GHOST WIRE PREVIEW WHILE DRAGGING A CHIP OVER A SOCKET
     if (this.drag?.started && this.drag.hoverCell) {
       const { x, y } = this.drag.hoverCell;
       const def = ITEMS_BY_ID[this.drag.itemId];
-      if (def) {
+      if (def && this.sim.getSlotKind(x, y) !== 'blocked') {
         const sx = (x + 0.5) * cellW;
         const sy = (y + 0.5) * cellH;
         ctx.save();
@@ -356,7 +477,7 @@ export class CircuitBayController {
       }
     }
 
-    // 3. Sleek Elongated Fiber-Optic Laser Light Packets
+    // 4. Sleek Elongated Fiber-Optic Laser Light Packets
     ctx.globalCompositeOperation = 'lighter';
     for (const p of this.sim.pulses) {
       const x1 = (p.fromX + 0.5) * cellW;
@@ -364,7 +485,7 @@ export class CircuitBayController {
       const x2 = (p.toX + 0.5) * cellW;
       const y2 = (p.toY + 0.5) * cellH;
       const headT = p.progress;
-      const tailT = Math.max(0, p.progress - (p.isMega ? 0.42 : 0.28));
+      const tailT = Math.max(0, p.progress - (p.isMega ? 0.44 : 0.30));
       const hx = x1 + (x2 - x1) * headT;
       const hy = y1 + (y2 - y1) * headT;
       const tx = x1 + (x2 - x1) * tailT;
@@ -375,7 +496,7 @@ export class CircuitBayController {
       grad.addColorStop(0.55, p.color);
       grad.addColorStop(1, '#FFFFFF');
       ctx.strokeStyle = grad;
-      ctx.lineWidth = p.isMega ? 6.0 : 3.6;
+      ctx.lineWidth = p.isMega ? 6.2 : 3.6;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(tx, ty);
@@ -399,13 +520,79 @@ export class CircuitBayController {
       ctx.arc(fx, fy, cellW * (0.28 + (1 - t) * (fl.mega ? 0.24 : 0.14)), 0, Math.PI * 2);
       ctx.stroke();
     }
+
+    // 5. GOLD PIN WELD SPARKS ON SNAP / ROTATE / DRILL
+    for (const sp of this.sparks) {
+      const a = Math.max(0, sp.life / sp.maxLife);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = sp.color;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 1.8 + a * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 6. DRAMATIC CHIP FUSION / OVERCLOCK CONVERGENCE RING VFX!
+    for (const fr of this.fusionRings) {
+      const p = 1 - Math.max(0, fr.ttl / fr.maxTtl);
+      const cx = (fr.gx + 0.5) * cellW;
+      const cy = (fr.gy + 0.5) * cellH;
+      // Converging inner gold ring + expanding shockwave
+      const rIn = cellW * (0.72 * (1 - Math.min(1, p * 2.2)));
+      const rOut = cellW * (0.18 + p * 0.72);
+      ctx.globalAlpha = Math.max(0, 1 - p);
+      ctx.strokeStyle = fr.color;
+      ctx.lineWidth = 3.5;
+      if (rIn > 4) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, rIn, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOut, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.font = '800 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(7, 13, 24, 0.92)';
+      ctx.lineWidth = 3;
+      ctx.strokeText(fr.label, cx, cy - 10 - p * 26);
+      ctx.fillStyle = fr.color;
+      ctx.fillText(fr.label, cx, cy - 10 - p * 26);
+      ctx.globalCompositeOperation = 'lighter';
+    }
+
     ctx.restore();
   }
 
   private handleCellTap(x: number, y: number) {
-    const ship = SHIPS_BY_ID[this.run.shipId] || SHIPS_BY_ID.delta_interceptor;
-    const slot = ship.layout.find((s) => s.x === x && s.y === y);
-    if (!slot || slot.kind === 'blocked') return;
+    const slotKind = this.sim.getSlotKind(x, y);
+
+    // SOCKET DRILLING: Tap a `#` blocked chassis slot to unlock it permanently for this run!
+    if (slotKind === 'blocked') {
+      const drillCost = (this.run.freeSocketDrills || 0) > 0 ? 0 : 34;
+      if (drillCost > 0 && this.run.scrap < drillCost) {
+        this.onToast(`Blocked Chassis Bay — need ${drillCost} Scrap or Free Socket Drill to unlock!`);
+        return;
+      }
+      if (drillCost === 0) {
+        this.run.freeSocketDrills = Math.max(0, (this.run.freeSocketDrills || 0) - 1);
+      } else {
+        this.run.scrap -= drillCost;
+      }
+      this.run.unlockedSlots = this.run.unlockedSlots || [];
+      this.run.unlockedSlots.push(`${x},${y}`);
+      this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots);
+      this.triggerFusionVfx(x, y, 'SOCKET OPEN!', '#38BDF8');
+      foleyAudio.playFusionLock();
+      nativeBridge.haptic('heavy');
+      this.onRunChanged();
+      this.onToast(`Chassis Socket (${x},${y}) drilled open & ready for avionics!`);
+      this.render(false);
+      return;
+    }
 
     const existing = this.run.placedChips.find((c) => c.x === x && c.y === y);
 
@@ -417,7 +604,7 @@ export class CircuitBayController {
         if (def.category === 'relic') {
           this.onToast('Telemetry Relics activate automatically in your Relic Tray!');
           this.selectedCargoIdx = null;
-          this.render();
+          this.render(false);
           return;
         }
         if (existing && existing.itemId === def.id && (existing.level || 1) < 3) {
@@ -425,12 +612,13 @@ export class CircuitBayController {
           this.run.cargoChips.splice(this.selectedCargoIdx, 1);
           this.selectedCargoIdx = null;
           this.selectedCell = { x, y };
-          foleyAudio.playChipSnap();
+          foleyAudio.playFusionLock();
           nativeBridge.haptic('heavy');
-          this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+          this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
+          this.triggerFusionVfx(x, y, `LV.${existing.level} +45%`, '#FACC15');
           this.onRunChanged();
           this.onToast(`FUSED ${def.name} → LV.${existing.level} (+45% Power)!`);
-          this.render();
+          this.render(false);
           return;
         }
         if (existing) {
@@ -456,11 +644,13 @@ export class CircuitBayController {
         }
         this.selectedCargoIdx = null;
         this.selectedCell = { x, y };
+        this.lastSnappedCell = `${x},${y}`;
+        this.spawnPinWeldSparks(x, y, 14, '#FACC15');
         foleyAudio.playChipSnap();
         nativeBridge.haptic('light');
-        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
         this.onRunChanged();
-        this.render();
+        this.render(false);
         return;
       }
     }
@@ -470,22 +660,29 @@ export class CircuitBayController {
     if (selPlaced) {
       if (selPlaced.x === x && selPlaced.y === y) {
         selPlaced.rot = ((selPlaced.rot + 1) & 3) as Direction;
+        this.lastSnappedCell = `${x},${y}`;
+        this.spawnPinWeldSparks(x, y, 8, '#38BDF8');
         foleyAudio.playSwitchClick(false);
         nativeBridge.haptic('light');
-        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
         this.onRunChanged();
-        this.render();
+        this.render(false);
         return;
       }
       if (!existing) {
         selPlaced.x = x;
         selPlaced.y = y;
         this.selectedCell = { x, y };
+        this.lastSnappedCell = `${x},${y}`;
+        this.spawnPinWeldSparks(x, y, 12, '#FACC15');
+        foleyAudio.playChipSnap();
       } else if (existing.itemId === selPlaced.itemId && (existing.level || 1) < 3) {
-        // Fuse two identical placed chips right on the board!
         existing.level = Math.min(3, (existing.level || 1) + (selPlaced.level || 1));
         this.run.placedChips = this.run.placedChips.filter((c) => c.uid !== selPlaced.uid);
         this.selectedCell = { x, y };
+        this.triggerFusionVfx(x, y, `LV.${existing.level} FUSED!`, '#FACC15');
+        foleyAudio.playFusionLock();
+        nativeBridge.haptic('heavy');
         this.onToast(`FUSED ${ITEMS_BY_ID[existing.itemId]?.code || 'CHIP'} → LV.${existing.level}!`);
       } else {
         const ox = selPlaced.x;
@@ -495,26 +692,58 @@ export class CircuitBayController {
         existing.x = ox;
         existing.y = oy;
         this.selectedCell = { x, y };
+        this.lastSnappedCell = `${x},${y}`;
+        this.spawnPinWeldSparks(x, y, 10, '#FACC15');
+        foleyAudio.playChipSnap();
       }
-      foleyAudio.playChipSnap();
       nativeBridge.haptic('light');
-      this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+      this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
       this.onRunChanged();
-      this.render();
+      this.render(false);
       return;
     }
 
     if (existing) {
       this.selectedCell = { x, y };
       foleyAudio.playSwitchClick(false);
-      this.render();
+      this.render(false);
     } else {
       this.selectedCell = null;
-      this.render();
+      this.render(false);
     }
   }
 
-  private render() {
+  private renderTrajectoryStrip(): string {
+    // Visual LEO -> MEO -> GEO mission node strip showing upcoming Mini-Bosses & Bosses!
+    const curW = this.run.wave;
+    const windowStart = Math.max(1, curW <= 10 ? 1 : curW - 4);
+    const windowEnd = curW <= 10 ? 10 : windowStart + 9;
+    const nodes: string[] = [];
+    for (let w = windowStart; w <= windowEnd; w++) {
+      const prof = getWaveBalanceProfile(w);
+      const done = w < curW;
+      const cur = w === curW;
+      const cls = [
+        'traj-node',
+        done ? 'done' : cur ? 'current' : 'future',
+        prof.bossKind ? (prof.isMiniBoss ? 'mini-boss' : 'boss') : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const lbl = prof.bossKind ? (prof.isMiniBoss ? 'M' : 'B') : `${w}`;
+      nodes.push(`<span class="${cls}" title="Wave ${w}${prof.bossTitle ? `: ${prof.bossTitle}` : ''}">${lbl}</span>`);
+    }
+    return `
+      <div class="traj-strip">
+        <span class="traj-zone">LEO</span>
+        <div class="traj-line">${nodes.join('')}</div>
+        <span class="traj-zone">${curW > 10 ? 'DEEP' : 'GEO'}</span>
+      </div>
+    `;
+  }
+
+  private render(triggerDealAnim = false) {
+    if (triggerDealAnim) this.dealAnimGen++;
     const ship = SHIPS_BY_ID[this.run.shipId] || SHIPS_BY_ID.delta_interceptor;
     const sum = this.sim.summary;
     const selPlaced = this.getSelectedPlaced();
@@ -530,14 +759,20 @@ export class CircuitBayController {
       this.run.routeChoices && this.run.routeChoices.length >= 2
         ? this.run.routeChoices
         : ['asteroid_belt', 'drone_convoy'];
-    const isBossNext = this.run.wave % 5 === 0;
+    const waveProf = getWaveBalanceProfile(this.run.wave);
+    const isBossNext = waveProf.bossKind !== null;
+    const freeReroll = this.isFreeRerollAvailable();
+    const labCharges = this.run.overclockLabCharges || 0;
+    const freeDrills = this.run.freeSocketDrills || 0;
+    const snapCell = this.lastSnappedCell;
+    this.lastSnappedCell = null;
 
     this.host.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:5px;height:100%;min-height:0;">
         <!-- TOP HEADER WITH LIVE SIMULATED DPS + WEAPONS ONLINE + THERMAL -->
         <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
           <div>
-            <div class="hw-kicker">AVIONICS BAY // WAVE ${this.run.wave}</div>
+            <div class="hw-kicker">AVIONICS BAY // WAVE ${this.run.wave}${labCharges > 0 ? ` • <span style="color:#a855f7;">LAB LV+1 READY (${labCharges})</span>` : ''}</div>
             <div style="font-size:11px;font-weight:800;display:flex;gap:8px;font-family:var(--font-mono);flex-wrap:wrap;">
               <span>WPN <strong style="color:${sum.connectedWeaponCount === sum.totalWeaponCount ? '#16a34a' : '#dc2626'}">${sum.connectedWeaponCount}/${sum.totalWeaponCount}</strong></span>
               <span>DPS <strong style="color:var(--accent-cobalt);">${sum.estimatedDps}</strong></span>
@@ -564,33 +799,38 @@ export class CircuitBayController {
             .join('')}
         </div>
 
-        <!-- LIVE 5x5 MACHINED ALUMINUM CIRCUIT GRID (SUPPORTS DRAG-AND-DROP + TAP!) -->
+        <!-- LIVE 5x5 MACHINED ALUMINUM CIRCUIT GRID (DRAG-WIRE + SOCKET DRILL + SPARKS!) -->
         <div class="hw-panel compact" style="padding:5px;">
           <div class="circuit-stage-wrap">
             <div class="circuit-grid" id="cb-grid">
               ${ship.layout
                 .map((slot) => {
+                  const effKind = this.sim.getSlotKind(slot.x, slot.y);
                   const chip = this.run.placedChips.find((c) => c.x === slot.x && c.y === slot.y);
                   const def = chip ? ITEMS_BY_ID[chip.itemId] : null;
                   const isSel = this.selectedCell?.x === slot.x && this.selectedCell?.y === slot.y;
                   const isValidDrop =
-                    slot.kind !== 'blocked' && (this.selectedCargoIdx !== null || (selPlaced && !isSel));
+                    effKind !== 'blocked' && (this.selectedCargoIdx !== null || (selPlaced && !isSel));
                   const isUnpowered =
                     chip && def && (def.category === 'weapon' || def.category === 'satellite') && !sum.poweredUids.has(chip.uid);
+                  const justSnapped = snapCell === `${slot.x},${slot.y}`;
 
                   const cls = [
                     'circuit-cell',
-                    slot.kind === 'blocked' ? 'blocked' : '',
-                    slot.kind === 'reactor_bay' ? 'reactor-bay' : '',
-                    slot.kind === 'weapon_hardpoint' ? 'weapon-hp' : '',
+                    effKind === 'blocked' ? 'blocked drillable' : '',
+                    effKind === 'reactor_bay' ? 'reactor-bay' : '',
+                    effKind === 'weapon_hardpoint' ? 'weapon-hp' : '',
                     isSel ? 'selected' : '',
                     isValidDrop && !chip ? 'valid-drop' : '',
+                    justSnapped ? 'chip-snap-pop' : '',
                   ]
                     .filter(Boolean)
                     .join(' ');
 
                   let inner = '';
-                  if (chip && def) {
+                  if (effKind === 'blocked') {
+                    inner = `<span class="slot-hint drill-hint">${freeDrills > 0 ? 'DRILL<br/>FREE' : 'DRILL<br/>34 Ti'}</span>`;
+                  } else if (chip && def) {
                     const outDirs = getWorldOutPorts(def, chip.rot);
                     const pips = outDirs.map((d) => `<span class="port-pip dir-${d}"></span>`).join('');
                     const capBadge =
@@ -607,9 +847,9 @@ export class CircuitBayController {
                       ${lvBadge}
                       ${noPwrBadge}
                     `;
-                  } else if (slot.kind === 'reactor_bay') {
+                  } else if (effKind === 'reactor_bay') {
                     inner = `<span class="slot-hint">CORE<br/>+25%</span>`;
-                  } else if (slot.kind === 'weapon_hardpoint') {
+                  } else if (effKind === 'weapon_hardpoint') {
                     inner = `<span class="slot-hint">POD<br/>+35%</span>`;
                   }
                   return `<div class="${cls}" data-x="${slot.x}" data-y="${slot.y}">${inner}</div>`;
@@ -619,7 +859,7 @@ export class CircuitBayController {
             </div>
           </div>
 
-          <!-- SELECTED MODULE TELEMETRY & ROTATE / AUTO-WIRE / CARGO / SELL -->
+          <!-- SELECTED MODULE TELEMETRY & ROTATE / AUTO / LAB LV+1 / BOX / SELL -->
           <div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border-subtle);min-height:42px;display:flex;align-items:center;justify-content:space-between;gap:5px;">
             ${
               selDef
@@ -630,14 +870,15 @@ export class CircuitBayController {
                 </div>
                 <div style="font-size:9.5px;color:var(--ink-secondary);line-height:1.22;">${selDef.description}</div>
               </div>
-              <div style="display:flex;gap:3px;flex-shrink:0;">
+              <div style="display:flex;gap:3px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
                 ${
                   selPlaced
                     ? `
+                  ${labCharges > 0 && (selPlaced.level || 1) < 3 ? `<button class="hw-btn sm primary" id="cb-lab-up" style="background:#7c3aed;border-color:#c4b5fd;">LAB LV+1</button>` : ''}
                   <button class="hw-btn sm" id="cb-rotate" title="Rotate 90°">ROT</button>
                   <button class="hw-btn sm" id="cb-auto" title="Smart auto-orient outputs">AUTO</button>
                   <button class="hw-btn sm" id="cb-store">BOX</button>
-                  <button class="hw-btn sm" id="cb-sell">+${Math.round(selDef.cost * 0.5)}</button>
+                  <button class="hw-btn sm" id="cb-sell">+${Math.round(selDef.cost * 0.5 * (selPlaced.level || 1))}</button>
                 `
                     : `<button class="hw-btn sm" id="cb-cancel-cargo">CANCEL</button>`
                 }
@@ -645,14 +886,14 @@ export class CircuitBayController {
             `
                 : `
               <div style="font-size:10px;color:var(--ink-muted);line-height:1.28;">
-                <strong>Drag or tap</strong> any chip to wire live. Place Reactors on <strong>CORE (+25%)</strong> & Weapons on <strong>POD (+35%)</strong>. Identical chips <strong>FUSE to Lv.3</strong>!
+                <strong>Drag or tap</strong> chips to wire live. Tap dark <strong>DRILL</strong> tiles to unlock extra slots! Identical chips <strong>FUSE → Lv.3</strong>.
               </div>
             `
             }
           </div>
         </div>
 
-        <!-- CARGO BAY + FOUNDRY BENCH + ORBIT SECTOR ROUTE SELECTOR -->
+        <!-- CARGO BAY + FOUNDRY BENCH + VISUAL ORBITAL TRAJECTORY MAP -->
         <div class="screen-scroll" style="display:flex;flex-direction:column;gap:5px;">
           ${
             this.run.cargoChips.length > 0
@@ -679,24 +920,26 @@ export class CircuitBayController {
 
           <div class="hw-panel compact">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-              <div class="hw-kicker">FOUNDRY AVIONICS BENCH</div>
+              <div class="hw-kicker">FOUNDRY AVIONICS BENCH${this.tech?.benchDiscountPct ? ` (−${this.tech.benchDiscountPct}%)` : ''}</div>
               <div style="display:flex;gap:4px;">
-                <button class="hw-btn sm" id="cb-reroll" ${this.run.scrap < this.run.rerollCost ? 'disabled' : ''}>
-                  REROLL (${this.run.rerollCost})
+                <button class="hw-btn sm" id="cb-reroll" ${!freeReroll && this.run.scrap < this.run.rerollCost ? 'disabled' : ''}>
+                  ${freeReroll ? 'REROLL (FREE)' : `REROLL (${this.run.rerollCost})`}
                 </button>
                 ${extraDraftAvailable ? `<button class="hw-btn sm primary" id="cb-ad-draft">+1 CHIP (AD)</button>` : ''}
               </div>
             </div>
-            <div class="draft-row">
+            <div class="draft-row" data-gen="${this.dealAnimGen}">
               ${this.run.draftOffers
                 .map((id, idx) => {
                   const item = ITEMS_BY_ID[id];
                   if (!item) return `<div style="opacity:0.35;text-align:center;font-size:10px;padding:18px 0;">ACQUIRED</div>`;
-                  const canAfford = this.run.scrap >= item.cost;
+                  const price = this.getChipCost(item);
+                  const canAfford = this.run.scrap >= price;
                   const existingMatch = this.run.placedChips.find((c) => c.itemId === item.id && (c.level || 1) < 3);
                   const primaryColor = SYNERGY_INFO[item.tags[0]]?.color || '#0284c7';
+                  const dealCls = triggerDealAnim ? 'pcb-card-deal' : '';
                   return `
-                  <div class="pcb-card rarity-${item.rarity}" data-buy="${idx}" style="opacity:${canAfford ? 1 : 0.62};">
+                  <div class="pcb-card rarity-${item.rarity} ${dealCls}" data-buy="${idx}" style="opacity:${canAfford ? 1 : 0.62};animation-delay:${idx * 65}ms;">
                     <div class="card-grade-strip" style="background:${primaryColor};">
                       <span>${getGradeTag(item)}</span>
                       ${existingMatch ? `<span class="fuse-pill">FUSE L${(existingMatch.level || 1) + 1}</span>` : `<span>${item.code}</span>`}
@@ -709,7 +952,7 @@ export class CircuitBayController {
                         .join('')}
                     </div>
                     <div style="font-family:var(--font-mono);font-size:9.5px;font-weight:800;color:${canAfford ? 'var(--accent-orange)' : 'var(--accent-danger)'};">
-                      ${existingMatch ? `FUSE ${item.cost}` : `${item.cost} SCRAP`}
+                      ${existingMatch ? `FUSE ${price}` : `${price} SCRAP`}
                     </div>
                   </div>
                 `;
@@ -718,37 +961,47 @@ export class CircuitBayController {
             </div>
           </div>
 
-          <!-- NEXT WAVE ORBIT SECTOR ROUTE SELECTOR (SKIP ON BOSS WAVES) -->
-          ${
-            !isBossNext
-              ? `
-            <div class="hw-panel compact">
-              <div class="hw-kicker" style="margin-bottom:4px;">SELECT ORBITAL SECTOR ROUTE (WAVE ${this.run.wave})</div>
-              <div class="route-pick-row">
+          <!-- VISUAL BRANCHING ORBITAL TRAJECTORY MAP (LEO -> MEO -> GEO) -->
+          <div class="hw-panel compact">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;">
+              <div class="hw-kicker">ORBITAL TRAJECTORY MAP // WAVE ${this.run.wave}</div>
+              <span style="font-family:var(--font-mono);font-size:8.5px;color:var(--accent-cobalt);font-weight:700;">
+                ${isBossNext ? (waveProf.isMiniBoss ? 'MINI-BOSS SECTOR' : 'BOSS STATION') : 'BRANCHING SECTOR'}
+              </span>
+            </div>
+            ${this.renderTrajectoryStrip()}
+            ${
+              !isBossNext
+                ? `
+              <div class="route-pick-row" style="margin-top:5px;">
                 ${routes
                   .map((rid) => {
-                    const r = ORBIT_ROUTES[rid];
+                    const r = ORBIT_ROUTES[rid] || ORBIT_ROUTES.asteroid_belt;
                     const active = this.run.selectedRoute === rid;
                     return `
                     <button class="route-pill-btn ${active ? 'active' : ''}" data-route="${rid}">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-                        <strong style="font-size:10px;">${r.title}</strong>
-                        <span class="tag-pill" style="background:${r.color};font-size:7.5px;">${r.tag}</span>
+                        <strong style="font-size:9.8px;">${r.title}</strong>
+                        <span class="tag-pill" style="background:${r.color};font-size:7.2px;">${r.tag}</span>
                       </div>
-                      <div style="font-size:9px;opacity:0.8;text-align:left;line-height:1.2;">${r.description}</div>
+                      <div style="font-size:8.8px;opacity:0.82;text-align:left;line-height:1.18;">${r.description}</div>
                     </button>
                   `;
                   })
                   .join('')}
               </div>
-            </div>
-          `
-              : ''
-          }
+            `
+                : `
+              <div style="margin-top:4px;padding:5px 7px;border-radius:5px;background:rgba(220,38,38,0.12);border:1px solid rgba(220,38,38,0.35);font-size:9.5px;color:var(--ink-primary);">
+                <strong style="color:#dc2626;">INCOMING: ${waveProf.bossTitle}</strong> — Destroy active rim pylons first to weaken core armor and unlock a Boss Telemetry Relic!
+              </div>
+            `
+            }
+          </div>
         </div>
 
         <button class="hw-btn primary" id="cb-launch" style="width:100%;min-height:44px;font-size:13.5px;">
-          LAUNCH WAVE ${this.run.wave}${isBossNext ? ' — STATION BOSS' : ''} ▶
+          LAUNCH WAVE ${this.run.wave}${isBossNext ? ` — ${waveProf.isMiniBoss ? 'MINI-BOSS' : 'BOSS STATION'}` : ''} ▶
         </button>
       </div>
     `;
@@ -778,7 +1031,7 @@ export class CircuitBayController {
         this.selectedCargoIdx = this.selectedCargoIdx === idx ? null : idx;
         this.selectedCell = null;
         foleyAudio.playSwitchClick(false);
-        this.render();
+        this.render(false);
       };
     });
 
@@ -788,22 +1041,40 @@ export class CircuitBayController {
 
     this.host.querySelectorAll<HTMLElement>('[data-route]').forEach((btn) => {
       btn.onclick = () => {
-        this.run.selectedRoute = btn.dataset.route as OrbitRouteId;
+        const rid = btn.dataset.route as OrbitRouteId;
+        this.run.selectedRoute = rid;
         foleyAudio.playSwitchClick(false);
         this.onRunChanged();
-        this.render();
+        this.render(false);
       };
     });
+
+    const labBtn = this.host.querySelector('#cb-lab-up') as HTMLButtonElement | null;
+    if (labBtn && selPlaced && (this.run.overclockLabCharges || 0) > 0 && (selPlaced.level || 1) < 3) {
+      labBtn.onclick = () => {
+        this.run.overclockLabCharges = Math.max(0, (this.run.overclockLabCharges || 0) - 1);
+        selPlaced.level = Math.min(3, (selPlaced.level || 1) + 1);
+        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
+        this.triggerFusionVfx(selPlaced.x, selPlaced.y, `LAB LV.${selPlaced.level}!`, '#A855F7');
+        foleyAudio.playFusionLock();
+        nativeBridge.haptic('heavy');
+        this.onRunChanged();
+        this.onToast(`Overclock Lab upgraded ${ITEMS_BY_ID[selPlaced.itemId]?.name || 'Chip'} → LV.${selPlaced.level}!`);
+        this.render(false);
+      };
+    }
 
     const rotBtn = this.host.querySelector('#cb-rotate') as HTMLButtonElement | null;
     if (rotBtn && selPlaced) {
       rotBtn.onclick = () => {
         selPlaced.rot = ((selPlaced.rot + 1) & 3) as Direction;
+        this.lastSnappedCell = `${selPlaced.x},${selPlaced.y}`;
+        this.spawnPinWeldSparks(selPlaced.x, selPlaced.y, 10, '#38BDF8');
         foleyAudio.playSwitchClick(false);
         nativeBridge.haptic('light');
-        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
         this.onRunChanged();
-        this.render();
+        this.render(false);
       };
     }
 
@@ -826,9 +1097,9 @@ export class CircuitBayController {
         this.run.cargoChips.push(selPlaced.itemId);
         this.selectedCell = null;
         foleyAudio.playSwitchClick(false);
-        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
         this.onRunChanged();
-        this.render();
+        this.render(false);
       };
     }
 
@@ -847,10 +1118,9 @@ export class CircuitBayController {
         this.run.scrap += refund;
         this.selectedCell = null;
         foleyAudio.playScrapClink();
-        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
+        this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
         this.onRunChanged();
-        this.onToast(`Salvaged ${selDef.code} for +${refund} Titanium Scrap`);
-        this.render();
+        this.render(false);
       };
     }
 
@@ -858,27 +1128,29 @@ export class CircuitBayController {
     if (cancelCargo) {
       cancelCargo.onclick = () => {
         this.selectedCargoIdx = null;
-        this.render();
+        this.render(false);
       };
     }
 
     const rerollBtn = this.host.querySelector('#cb-reroll') as HTMLButtonElement | null;
-    if (rerollBtn) rerollBtn.onclick = () => this.onRerollDraft();
+    if (rerollBtn) {
+      rerollBtn.onclick = () => this.onRerollDraft();
+    }
 
     const adDraftBtn = this.host.querySelector('#cb-ad-draft') as HTMLButtonElement | null;
     if (adDraftBtn) {
       adDraftBtn.onclick = async () => {
-        const wonId = await this.onRequestExtraDraftAd();
-        if (wonId) {
-          this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || []);
-          this.render();
-        }
+        const addedId = await this.onRequestExtraDraftAd();
+        if (addedId) this.refresh(true);
       };
     }
 
     const launchBtn = this.host.querySelector('#cb-launch') as HTMLButtonElement | null;
     if (launchBtn) {
       launchBtn.onclick = () => {
+        if (this.sim.summary.connectedWeaponCount === 0) {
+          this.onToast('Warning: 0 weapons connected! Route a gold trace from your Reactor to a Weapon.');
+        }
         foleyAudio.playSwitchClick(true);
         nativeBridge.haptic('medium');
         this.onLaunchWave();

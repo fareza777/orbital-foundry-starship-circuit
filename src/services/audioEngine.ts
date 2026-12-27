@@ -231,6 +231,32 @@ class AerospaceFoleyAudio {
     this.playFilteredNoise(0.38, 'highpass', 3200, 680, 0.28, 1.1);
     this.playFilteredNoise(0.24, 'lowpass', 260, 60, 0.34, 1.0);
   }
+
+  /** Mechanical pneumatic klaxon telemetry pulse for Boss / Meteor Alert (zero musical melody) */
+  playBossAlert() {
+    if (!this.sfxEnabled || !this.ctx) return;
+    this.playFilteredNoise(0.14, 'bandpass', 920, 480, 0.22, 3.2);
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.18, 'bandpass', 1080, 420, 0.24, 3.4);
+    }, 170);
+  }
+
+  /** Heavy electromagnetic gold-pin lock snap for Chip Fusion / Socket Drilling */
+  playFusionLock() {
+    if (!this.sfxEnabled || !this.ctx) return;
+    this.playFilteredNoise(0.06, 'bandpass', 4600, 2200, 0.22, 4.0);
+    window.setTimeout(() => {
+      this.playFilteredNoise(0.16, 'lowpass', 440, 110, 0.28, 1.6);
+      this.playFilteredNoise(0.12, 'bandpass', 2900, 1100, 0.20, 2.5);
+    }, 55);
+  }
+
+  /** Deep pneumatic main-engine orbital boost whoosh (Launch Drop-In / Wave Warp-Out) */
+  playThrusterBoost() {
+    if (!this.sfxEnabled || !this.ctx) return;
+    this.playFilteredNoise(0.42, 'lowpass', 580, 120, 0.24, 1.1);
+    this.playFilteredNoise(0.30, 'bandpass', 1500, 380, 0.14, 1.4);
+  }
 }
 
 export const foleyAudio = new AerospaceFoleyAudio();

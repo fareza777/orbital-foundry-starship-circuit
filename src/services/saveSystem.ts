@@ -83,6 +83,7 @@ export function createDefaultSave(): SaveState {
       scrapMagnet: 0,
       solarCollector: 0,
     },
+    unlockedTechNodes: [],
   };
   return { ...base, checksum: computeChecksum(base) };
 }
@@ -107,6 +108,7 @@ function parseAndValidate(raw: string | null): SaveState | null {
       settings: { ...defaults.settings, ...(parsed.settings || {}) },
       stats: { ...defaults.stats, ...(parsed.stats || {}) },
       hangarUpgrades: { ...defaults.hangarUpgrades, ...(parsed.hangarUpgrades || {}) },
+      unlockedTechNodes: Array.isArray(parsed.unlockedTechNodes) ? parsed.unlockedTechNodes : [],
     };
   } catch {
     return null;
@@ -189,7 +191,11 @@ export function computeOfflineRewards(save: SaveState): OfflineRewardSummary | n
   const elapsedMinutes = Math.floor(elapsedMs / 60_000);
   if (elapsedMinutes < 5) return null;
   const cappedMinutes = Math.min(elapsedMinutes, 12 * 60);
-  const ratePerHour = 36 + save.hangarUpgrades.solarCollector * 18 + (save.maxUnlockedAscension - 1) * 4;
+  const techNodes = save.unlockedTechNodes || [];
+  const techOfflineBonus =
+    (techNodes.includes('tech_logi_2') ? 20 : 0) +
+    (techNodes.includes('tech_logi_6') ? 40 : 0);
+  const ratePerHour = 36 + save.hangarUpgrades.solarCollector * 18 + techOfflineBonus + (save.maxUnlockedAscension - 1) * 4;
   const baseTitanium = Math.max(5, Math.round((cappedMinutes / 60) * ratePerHour));
   return {
     elapsedMinutes: cappedMinutes,

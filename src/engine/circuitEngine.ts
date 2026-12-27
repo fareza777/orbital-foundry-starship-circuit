@@ -21,6 +21,7 @@ import type {
   PlacedChip,
   ShipFrameDef,
   SynergyTag,
+  TechBonuses,
 } from '../types';
 
 export interface WeaponFireEvent {
@@ -100,21 +101,31 @@ export class CircuitSimulator {
   public recentFireFlash: Array<{ x: number; y: number; color: string; ttl: number; mega: boolean }> = [];
   public summary: CircuitSummary;
   private hangarReactorBonus = 0;
+  private techHeatReduct = 0;
+  private techWeaponDmgMult = 1.0;
+  private techRedlineBonus = 0;
+  private unlockedSlots = new Set<string>();
 
   constructor(
     shipId: string,
     chips: PlacedChip[],
     relicIds: string[],
     hangarReactorLevel = 0,
-    bossRelicIds: string[] = []
+    bossRelicIds: string[] = [],
+    unlockedSlots: string[] = [],
+    tech?: Partial<TechBonuses>
   ) {
     this.ship = SHIPS_BY_ID[shipId] || SHIPS_BY_ID.delta_interceptor;
     for (const s of this.ship.layout) {
       this.slotMap.set(`${s.x},${s.y}`, s);
     }
-    this.hangarReactorBonus = hangarReactorLevel * 0.06;
+    this.hangarReactorBonus = tech?.reactorRatePct !== undefined ? tech.reactorRatePct / 100 : hangarReactorLevel * 0.06;
+    this.techHeatReduct = (tech?.heatReductionPct || 0) / 100;
+    this.techWeaponDmgMult = 1 + (tech?.weaponDamagePct || 0) / 100;
+    this.techRedlineBonus = (tech?.redlineBonusPct || 0) / 100;
     this.bossRelicIds = bossRelicIds;
-    this.syncLoadout(chips, relicIds, bossRelicIds);
+    this.unlockedSlots = new Set(unlockedSlots || []);
+    this.syncLoadout(chips, relicIds, bossRelicIds, unlockedSlots);
     this.summary = this.computeSummary();
   }
 
@@ -123,13 +134,16 @@ export class CircuitSimulator {
   }
 
   getSlotKind(x: number, y: number): GridSlotDef['kind'] {
-    return this.slotMap.get(`${x},${y}`)?.kind || 'open';
+    const raw = this.slotMap.get(`${x},${y}`)?.kind || 'open';
+    if (raw === 'blocked' && this.unlockedSlots.has(`${x},${y}`)) return 'open';
+    return raw;
   }
 
-  syncLoadout(chips: PlacedChip[], relicIds: string[], bossRelicIds?: string[]) {
+  syncLoadout(chips: PlacedChip[], relicIds: string[], bossRelicIds?: string[], unlockedSlots?: string[]) {
     this.chips = chips;
     this.relicIds = relicIds;
     if (bossRelicIds) this.bossRelicIds = bossRelicIds;
+    if (unlockedSlots) this.unlockedSlots = new Set(unlockedSlots);
     this.gridMap.clear();
     for (const c of chips) {
       this.gridMap.set(`${c.x},${c.y}`, c);
@@ -367,13 +381,20 @@ export class CircuitSimulator {
           const hpMult = onHp ? (hardpointAmp ? 1.7 : 1.35) : 1.0;
           const flux = nodeFlux.get(c.uid) || 1.0;
           const proj = def.stats.projectileCount || 1;
-          estimatedDps += (def.stats.damage || 16) * proj * chipLevelMult(c.level) * hpMult * flux;
+          estimatedDps +=
+            (def.stats.damage || 16) *
+            proj *
+            chipLevelMult(c.level) *
+            hpMult *
+            flux *
+            (1 + this.hangarReactorBonus) *
+            this.techWeaponDmgMult;
         }
       }
     }
     // Add passive escort satellite DPS
     for (const sat of escortSatellites) {
-      estimatedDps += (sat.item.stats.damage || 14) * sat.count * 1.4;
+      estimatedDps += (sat.item.stats.damage || 14) * sat.count * 1.4 * this.techWeaponDmgMult;
     }
 
     return {
@@ -449,7 +470,9 @@ export class CircuitSimulator {
     }
 
     const thermalRateFactor = this.overheated && !zeroThrottle ? 0.55 : 1.0;
-    const redlineMult = this.inRedline ? (this.hasBossRelic('br_redline_master') ? 1.65 : 1.45) : 1.0;
+    const redlineMult = this.inRedline
+      ? (this.hasBossRelic('br_redline_master') ? 1.65 : 1.45) + this.techRedlineBonus
+      : 1.0;
 
     // 1. Reactor Cores emit pulses (with +25% / +50% CORE Reactor Bay bonus & Chip Fusion level scaling!)
     for (const chip of this.chips) {
@@ -514,7 +537,7 @@ export class CircuitSimulator {
       node.pulseCount++;
       const lvMult = chipLevelMult(node.level);
 
-      const heatFactor = cryoTier === 3 ? 0 : cryoTier >= 1 ? 0.7 : 1.0;
+      const heatFactor = (cryoTier === 3 ? 0 : cryoTier >= 1 ? 0.7 : 1.0) * (1 - this.techHeatReduct);
       const nodeHeat = def.stats.heatDelta || 0;
       if (nodeHeat > 0) {
         this.heatLevel = Math.min(100, this.heatLevel + nodeHeat * 0.65 * heatFactor);
@@ -567,7 +590,7 @@ export class CircuitSimulator {
         weaponFires.push({
           chip: node,
           item: def,
-          power: power * lvMult * hpDmgMult * shipBonus * redlineMult,
+          power: power * lvMult * hpDmgMult * shipBonus * redlineMult * this.techWeaponDmgMult,
           isMega,
           isCryo,
           isOverclock,

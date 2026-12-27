@@ -3,7 +3,17 @@
  * Daily Telemetry Seed, 16 Achievements with Blender-baked Mission Patches, and 7-Day Daily Rewards.
  */
 
-import type { AchievementDef, BossRelicDef, GridSlotDef, OrbitRouteDef, OrbitRouteId, ShipFrameDef } from '../types';
+import type {
+  AchievementDef,
+  BossRelicDef,
+  GridSlotDef,
+  OrbitRouteDef,
+  OrbitRouteId,
+  SaveState,
+  ShipFrameDef,
+  TechBonuses,
+  TechNodeDef,
+} from '../types';
 
 function buildGrid(
   cols: number,
@@ -406,7 +416,7 @@ export const BOSS_RELICS_BY_ID: Record<string, BossRelicDef> = Object.fromEntrie
 );
 
 // ==============================================================================
-// ORBIT SECTOR ROUTE MODIFIERS (CHOOSE BETWEEN WAVES)
+// ORBIT SECTOR ROUTE MODIFIERS & TRAJECTORY MAP NODES (CHOOSE BETWEEN WAVES)
 // ==============================================================================
 
 export const ORBIT_ROUTES: Record<OrbitRouteId, OrbitRouteDef> = {
@@ -414,6 +424,7 @@ export const ORBIT_ROUTES: Record<OrbitRouteId, OrbitRouteDef> = {
     id: 'standard',
     title: 'Low-Orbit Patrol',
     tag: 'BALANCED',
+    iconTag: 'LEO',
     color: '#0284C7',
     description: 'Standard sunlit orbital trajectory with balanced probe and asteroid density.',
     scrapBonusPct: 0,
@@ -424,6 +435,7 @@ export const ORBIT_ROUTES: Record<OrbitRouteId, OrbitRouteDef> = {
     id: 'asteroid_belt',
     title: 'Iron Asteroid Belt',
     tag: '+45% SCRAP',
+    iconTag: 'AST',
     color: '#D97706',
     description: 'Dense tumbling iron-nickel meteorite corridor yielding +45% bonus Titanium Scrap.',
     scrapBonusPct: 45,
@@ -434,20 +446,291 @@ export const ORBIT_ROUTES: Record<OrbitRouteId, OrbitRouteDef> = {
     id: 'drone_convoy',
     title: 'Rogue Relay Convoy',
     tag: 'EPIC BENCH',
+    iconTag: 'ELITE',
     color: '#EA580C',
-    description: 'High-threat armored drone squadron guaranteeing elevated Rare/Epic chips next wave.',
-    scrapBonusPct: 15,
+    description: 'Armored drone squadron guaranteeing elevated Rare/Epic chips on the Foundry Bench.',
+    scrapBonusPct: 18,
     rareDraftBoost: true,
     solarBoost: false,
   },
   solar_flare: {
     id: 'solar_flare',
-    title: 'High-Altitude Solar Flare',
+    title: 'Solar Flare Corridor',
     tag: '2x SOLAR/SHD',
+    iconTag: 'SOLAR',
     color: '#0891B2',
     description: 'Intense orbital daylight surge doubling Solar-Beam damage & Shield recharge cadence.',
-    scrapBonusPct: 20,
+    scrapBonusPct: 22,
     rareDraftBoost: false,
     solarBoost: true,
   },
+  salvage_depot: {
+    id: 'salvage_depot',
+    title: 'Orbital Salvage Depot',
+    tag: '+35% HULL • +26 Ti',
+    iconTag: 'REPAIR',
+    color: '#16A34A',
+    description: 'Automated orbital drydock repairing +35% Hull integrity and transferring +26 Titanium Scrap before launch.',
+    scrapBonusPct: 10,
+    rareDraftBoost: false,
+    solarBoost: false,
+    instantHullHealPct: 35,
+    instantBonusScrap: 26,
+  },
+  overclock_lab: {
+    id: 'overclock_lab',
+    title: 'Foundry Overclock Lab',
+    tag: 'FREE LV+1 / DRILL',
+    iconTag: 'LAB',
+    color: '#7C3AED',
+    description: 'Grants +1 free Chip Overclock (+1 Level) or Chassis Socket Drill to expand blocked circuit bays.',
+    scrapBonusPct: 15,
+    rareDraftBoost: true,
+    solarBoost: false,
+    grantFreeOverclock: true,
+  },
 };
+
+// ==============================================================================
+// 18-NODE PERMANENT 3-BRANCH HANGAR ENGINEERING TECH TREE (HEALTHY META CURVE)
+// ==============================================================================
+
+export const TECH_TREE: readonly TechNodeDef[] = [
+  // Branch 1: PROPULSION & HULL (Survivability & Tactical Agency)
+  { id: 'tech_prop_1', branch: 'propulsion', tier: 1, code: 'PR-1', name: 'Ablative Ceramic Coat', cost: 35, summary: '+20 Max Hull on all spacecraft' },
+  { id: 'tech_prop_2', branch: 'propulsion', tier: 2, code: 'PR-2', name: 'RCS Vector Thrusters', cost: 55, requires: 'tech_prop_1', summary: '+8% Flight Agility & Roll Speed' },
+  { id: 'tech_prop_3', branch: 'propulsion', tier: 3, code: 'PR-3', name: 'Sapphire Aegis Layer', cost: 85, requires: 'tech_prop_2', summary: '+22 Max Thermal Shield' },
+  { id: 'tech_prop_4', branch: 'propulsion', tier: 4, code: 'PR-4', name: 'Auto-Dock Hull Patch', cost: 125, requires: 'tech_prop_3', summary: '+8% Hull Repair after every wave' },
+  { id: 'tech_prop_5', branch: 'propulsion', tier: 5, code: 'PR-5', name: 'Titanium Bulkhead', cost: 175, requires: 'tech_prop_4', summary: '+35 Max Hull & +25 Max Shield' },
+  { id: 'tech_prop_6', branch: 'propulsion', tier: 6, code: 'PR-6', name: 'Pre-Charged Surge Bank', cost: 240, requires: 'tech_prop_5', summary: 'Start every wave with 50% SURGE charge' },
+
+  // Branch 2: AVIONICS BUS & OVERCLOCK (Circuit DPS & Chassis Capacity)
+  { id: 'tech_avio_1', branch: 'avionics', tier: 1, code: 'AV-1', name: 'Gold-Plated Bus Traces', cost: 35, summary: '+6% Reactor Pulse Rate (Hz)' },
+  { id: 'tech_avio_2', branch: 'avionics', tier: 2, code: 'AV-2', name: 'Cryo Radiator Louvers', cost: 55, requires: 'tech_avio_1', summary: '-12% Circuit Thermal Buildup' },
+  { id: 'tech_avio_3', branch: 'avionics', tier: 3, code: 'AV-3', name: 'Hardpoint Power Amp', cost: 85, requires: 'tech_avio_2', summary: '+10% Weapon Pod & Escort Damage' },
+  { id: 'tech_avio_4', branch: 'avionics', tier: 4, code: 'AV-4', name: 'Mission Scrap Cache', cost: 125, requires: 'tech_avio_3', summary: '+14 Starting Scrap on every Sortie' },
+  { id: 'tech_avio_5', branch: 'avionics', tier: 5, code: 'AV-5', name: 'Redline Stabilizer', cost: 175, requires: 'tech_avio_4', summary: '+15% Redline Overdrive Damage' },
+  { id: 'tech_avio_6', branch: 'avionics', tier: 6, code: 'AV-6', name: 'Zenith Chassis Drill', cost: 240, requires: 'tech_avio_5', summary: '+10% Reactor Hz & +1 Free Socket Drill/Run' },
+
+  // Branch 3: SALVAGE & LOGISTICS (Healthy Economy & Meta Rewards)
+  { id: 'tech_logi_1', branch: 'logistics', tier: 1, code: 'LG-1', name: 'Magnetic Scrap Scoop', cost: 35, summary: '+24px Magnetic Pickup Range' },
+  { id: 'tech_logi_2', branch: 'logistics', tier: 2, code: 'LG-2', name: 'Solar Collector Array I', cost: 55, requires: 'tech_logi_1', summary: '+20 Ti/hr Offline Production' },
+  { id: 'tech_logi_3', branch: 'logistics', tier: 3, code: 'LG-3', name: 'Foundry Supply Contract', cost: 85, requires: 'tech_logi_2', summary: '-10% Chip Cost in Avionics Bench' },
+  { id: 'tech_logi_4', branch: 'logistics', tier: 4, code: 'LG-4', name: 'Orbital Scrap Refinery', cost: 125, requires: 'tech_logi_3', summary: '+15% Wave Scrap & Meta Titanium' },
+  { id: 'tech_logi_5', branch: 'logistics', tier: 5, code: 'LG-5', name: 'Rare Telemetry Scanner', cost: 175, requires: 'tech_logi_4', summary: '+12% Rare/Epic Bench Odds & Free 1st Reroll' },
+  { id: 'tech_logi_6', branch: 'logistics', tier: 6, code: 'LG-6', name: 'Zenith Solar Vault', cost: 240, requires: 'tech_logi_5', summary: '+40 Ti/hr Offline & +20% Boss Meta Ti' },
+];
+
+export const TECH_NODES_BY_ID: Record<string, TechNodeDef> = Object.fromEntries(
+  TECH_TREE.map((n) => [n.id, n])
+);
+
+export function computeTechBonuses(save: SaveState): TechBonuses {
+  const nodes = new Set(save.unlockedTechNodes || []);
+  const upg = save.hangarUpgrades || { hullPlating: 0, reactorOutput: 0, scrapMagnet: 0, solarCollector: 0 };
+  return {
+    maxHullBonus:
+      upg.hullPlating * 18 +
+      (nodes.has('tech_prop_1') ? 20 : 0) +
+      (nodes.has('tech_prop_5') ? 35 : 0),
+    maxShieldBonus:
+      (nodes.has('tech_prop_3') ? 22 : 0) +
+      (nodes.has('tech_prop_5') ? 25 : 0),
+    moveSpeedPct: nodes.has('tech_prop_2') ? 8 : 0,
+    interWaveHealPct: 12 + (nodes.has('tech_prop_4') ? 8 : 0),
+    startSurgePct: nodes.has('tech_prop_6') ? 50 : 0,
+    reactorRatePct:
+      upg.reactorOutput * 6 +
+      (nodes.has('tech_avio_1') ? 6 : 0) +
+      (nodes.has('tech_avio_6') ? 10 : 0),
+    heatReductionPct: nodes.has('tech_avio_2') ? 12 : 0,
+    weaponDamagePct: nodes.has('tech_avio_3') ? 10 : 0,
+    startingScrapBonus: nodes.has('tech_avio_4') ? 14 : 0,
+    redlineBonusPct: nodes.has('tech_avio_5') ? 15 : 0,
+    freeSocketDrills: nodes.has('tech_avio_6') ? 1 : 0,
+    pickupRangeBonusPx: upg.scrapMagnet * 16 + (nodes.has('tech_logi_1') ? 24 : 0),
+    offlineRateBonus:
+      upg.solarCollector * 18 +
+      (nodes.has('tech_logi_2') ? 20 : 0) +
+      (nodes.has('tech_logi_6') ? 40 : 0),
+    benchDiscountPct: nodes.has('tech_logi_3') ? 10 : 0,
+    scrapYieldPct: nodes.has('tech_logi_4') ? 15 : 0,
+    rareOddsBonusPct: nodes.has('tech_logi_5') ? 12 : 0,
+    freeFirstReroll: nodes.has('tech_logi_5'),
+    bossMetaTiBonusPct: nodes.has('tech_logi_6') ? 20 : 0,
+  };
+}
+
+// ==============================================================================
+// CENTRALIZED WAVE & BOSS PROGRESSION BALANCE SPEC (SINGLE SOURCE OF TRUTH)
+// Calibrated so Wave 1 -> 3 -> 5 -> 7 -> 10 -> 15 Endless stays fun, brisk & fair!
+// ==============================================================================
+
+export interface OrbitalBiomeDef {
+  id: 'leo_tropics' | 'terminator_gold' | 'lagrange_solar' | 'foundry_ring';
+  name: string;
+  altitudeLabel: string;
+  washTop: string;
+  washBottom: string;
+  trussColorLight: string;
+  trussColorDark: string;
+  hazeColor: string;
+}
+
+export const ORBITAL_BIOMES: readonly OrbitalBiomeDef[] = [
+  {
+    id: 'leo_tropics',
+    name: 'LEO Sunlit Tropics',
+    altitudeLabel: 'ALT 420 KM • LEO',
+    washTop: 'rgba(14, 165, 233, 0.06)',
+    washBottom: 'rgba(255, 255, 255, 0.0)',
+    trussColorLight: 'rgba(15, 42, 78, 0.16)',
+    trussColorDark: 'rgba(148, 197, 255, 0.10)',
+    hazeColor: 'rgba(186, 230, 253, 0.14)',
+  },
+  {
+    id: 'terminator_gold',
+    name: 'Orbital Terminator',
+    altitudeLabel: 'ALT 1,280 KM • MEO',
+    washTop: 'rgba(245, 158, 11, 0.14)',
+    washBottom: 'rgba(30, 58, 138, 0.16)',
+    trussColorLight: 'rgba(46, 35, 22, 0.20)',
+    trussColorDark: 'rgba(251, 191, 36, 0.12)',
+    hazeColor: 'rgba(253, 224, 71, 0.12)',
+  },
+  {
+    id: 'lagrange_solar',
+    name: 'Lagrange Solar Belt',
+    altitudeLabel: 'ALT 18,400 KM • L1',
+    washTop: 'rgba(234, 88, 12, 0.16)',
+    washBottom: 'rgba(8, 145, 178, 0.14)',
+    trussColorLight: 'rgba(38, 28, 18, 0.22)',
+    trussColorDark: 'rgba(251, 146, 60, 0.14)',
+    hazeColor: 'rgba(254, 215, 170, 0.14)',
+  },
+  {
+    id: 'foundry_ring',
+    name: 'Deep-Orbit Foundry Ring',
+    altitudeLabel: 'ALT 35,786 KM • GEO',
+    washTop: 'rgba(30, 41, 59, 0.26)',
+    washBottom: 'rgba(14, 165, 233, 0.16)',
+    trussColorLight: 'rgba(15, 23, 42, 0.26)',
+    trussColorDark: 'rgba(56, 189, 248, 0.16)',
+    hazeColor: 'rgba(125, 211, 252, 0.13)',
+  },
+];
+
+export function getBiomeForWave(wave: number): OrbitalBiomeDef {
+  if (wave <= 3) return ORBITAL_BIOMES[0];
+  if (wave <= 6) return ORBITAL_BIOMES[1];
+  if (wave <= 9) return ORBITAL_BIOMES[2];
+  return ORBITAL_BIOMES[3];
+}
+
+export type BossKind = 'boss_aegis_carrier' | 'boss_foundry' | 'boss_helios' | 'boss_zenith_ring';
+
+export interface WaveBalanceProfile {
+  wave: number;
+  durationSec: number;
+  enemyHpMult: number;
+  enemyBulletDmg: number;
+  spawnIntervalSec: number;
+  maxAliveEnemies: number;
+  completionScrapBonus: number;
+  bossKind: BossKind | null;
+  bossTitle: string | null;
+  bossBaseHp: number;
+  bossPylonCount: number;
+  bossPylonHpRatio: number;
+  isMiniBoss: boolean;
+}
+
+export function getWaveBalanceProfile(wave: number): WaveBalanceProfile {
+  const w = Math.max(1, Math.round(wave));
+  const durationMap: Record<number, number> = {
+    1: 35,
+    2: 40,
+    3: 46,
+    4: 44,
+    5: 52,
+    6: 46,
+    7: 50,
+    8: 48,
+    9: 50,
+    10: 60,
+  };
+  const durationSec = durationMap[w] || (w % 5 === 0 ? 64 : 52);
+
+  // Smooth campaign ramp (W1-W10) + crisp exponential Endless scaling (W11+) matching late-game DPS
+  const endlessRamp = w > 10 ? Math.pow(w - 10, 1.38) * 0.45 : 0;
+  const enemyHpMult = Number((1 + (w - 1) * 0.28 + Math.max(0, w - 6) * 0.11 + endlessRamp).toFixed(2));
+  const enemyBulletDmg = Math.round(10 + (w - 1) * 0.9);
+  const spawnIntervalSec = Math.max(0.56, Number((1.38 - (w - 1) * 0.068).toFixed(2)));
+  const maxAliveEnemies = Math.min(20, 8 + Math.floor(w * 0.85));
+  const completionScrapBonus = 22 + w * 5;
+
+  let bossKind: BossKind | null = null;
+  let bossTitle: string | null = null;
+  let bossBaseHp = 0;
+  let bossPylonCount = 0;
+  let bossPylonHpRatio = 0.2;
+  let isMiniBoss = false;
+
+  if (w === 3) {
+    bossKind = 'boss_aegis_carrier';
+    bossTitle = 'AEGIS CARRIER DREADNOUGHT';
+    bossBaseHp = 980;
+    bossPylonCount = 2;
+    bossPylonHpRatio = 0.22;
+    isMiniBoss = true;
+  } else if (w === 5) {
+    bossKind = 'boss_foundry';
+    bossTitle = 'FOUNDRY CORE STATION';
+    bossBaseHp = 1850;
+    bossPylonCount = 4;
+    bossPylonHpRatio = 0.18;
+  } else if (w === 7) {
+    bossKind = 'boss_aegis_carrier';
+    bossTitle = 'AEGIS HEAVY CARRIER MK-II';
+    bossBaseHp = 2850;
+    bossPylonCount = 2;
+    bossPylonHpRatio = 0.22;
+    isMiniBoss = true;
+  } else if (w === 10) {
+    bossKind = 'boss_helios';
+    bossTitle = 'HELIOS SOLAR ARRAY';
+    bossBaseHp = 5200;
+    bossPylonCount = 4;
+    bossPylonHpRatio = 0.18;
+  } else if (w >= 15 && w % 5 === 0) {
+    const endlessTier = Math.floor((w - 15) / 5);
+    bossKind = 'boss_zenith_ring';
+    bossTitle = endlessTier === 0 ? 'ZENITH ORBITAL RING-STATION' : `ZENITH RING-STATION MK-${endlessTier + 1}`;
+    bossBaseHp = Math.round(10500 * (1 + endlessTier * 0.52));
+    bossPylonCount = 6;
+    bossPylonHpRatio = 0.14;
+  } else if (w > 10 && w % 5 === 3) {
+    bossKind = 'boss_aegis_carrier';
+    bossTitle = `AEGIS ASSAULT CARRIER W${w}`;
+    bossBaseHp = Math.round(4200 * (1 + (w - 13) * 0.18));
+    bossPylonCount = 2;
+    bossPylonHpRatio = 0.22;
+    isMiniBoss = true;
+  }
+
+  return {
+    wave: w,
+    durationSec,
+    enemyHpMult,
+    enemyBulletDmg,
+    spawnIntervalSec,
+    maxAliveEnemies,
+    completionScrapBonus,
+    bossKind,
+    bossTitle,
+    bossBaseHp,
+    bossPylonCount,
+    bossPylonHpRatio,
+    isMiniBoss,
+  };
+}

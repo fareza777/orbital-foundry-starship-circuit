@@ -43,17 +43,61 @@ export type LogicBehavior =
   | 'phase_delay'
   | 'ricochet_bus';
 
-export type OrbitRouteId = 'standard' | 'asteroid_belt' | 'drone_convoy' | 'solar_flare';
+export type OrbitRouteId =
+  | 'standard'
+  | 'asteroid_belt'
+  | 'drone_convoy'
+  | 'solar_flare'
+  | 'salvage_depot'
+  | 'overclock_lab';
 
 export interface OrbitRouteDef {
   id: OrbitRouteId;
   title: string;
   tag: string;
+  iconTag: string;
   color: string;
   description: string;
   scrapBonusPct: number;
   rareDraftBoost: boolean;
   solarBoost: boolean;
+  instantHullHealPct?: number;
+  instantBonusScrap?: number;
+  grantFreeOverclock?: boolean;
+}
+
+export type TechBranchId = 'propulsion' | 'avionics' | 'logistics';
+
+export interface TechNodeDef {
+  id: string;
+  branch: TechBranchId;
+  tier: number; // 1..6
+  code: string;
+  name: string;
+  cost: number;
+  requires?: string;
+  summary: string;
+}
+
+export interface TechBonuses {
+  maxHullBonus: number;
+  maxShieldBonus: number;
+  moveSpeedPct: number;
+  interWaveHealPct: number;
+  startSurgePct: number;
+  reactorRatePct: number;
+  heatReductionPct: number;
+  weaponDamagePct: number;
+  startingScrapBonus: number;
+  redlineBonusPct: number;
+  freeSocketDrills: number;
+  pickupRangeBonusPx: number;
+  offlineRateBonus: number;
+  benchDiscountPct: number;
+  scrapYieldPct: number;
+  rareOddsBonusPct: number;
+  freeFirstReroll: boolean;
+  bossMetaTiBonusPct: number;
 }
 
 export interface BossRelicDef {
@@ -216,6 +260,7 @@ export interface SaveState {
     scrapMagnet: number;
     solarCollector: number;
   };
+  unlockedTechNodes: string[];
 }
 
 export type GameMode = 'orbit_campaign' | 'daily_seed' | 'endless_orbit';
@@ -239,7 +284,13 @@ export interface ActiveRunState {
   bossRelicIds: string[];          // Rule-changing relics earned from Station-Core Bosses
   pendingBossRelicDraft: boolean;  // Triggered right after defeating a Boss wave
   selectedRoute: OrbitRouteId;     // Chosen Orbit Sector modifier for upcoming wave
-  routeChoices: OrbitRouteId[];    // 2 offered sector routes between waves
+  routeChoices: OrbitRouteId[];    // 2-3 offered sector routes between waves
+  routeHistory: OrbitRouteId[];    // Completed orbit nodes for visual Trajectory Map
+  unlockedSlots: string[];         // Drilled-open chassis slots e.g. ["0,0", "4,0"]
+  freeSocketDrills: number;        // Available free `#` slot drills from Tech/Lab
+  overclockLabCharges: number;     // Available free Lv+1 chip upgrades from Overclock Lab
+  pityCounter: number;             // Guaranteed Epic/Legendary pity counter for healthy RNG
+  freeRerollUsedWave: number;      // Wave index where Tech free first reroll was used
   shieldRebootUsed: boolean;
   extraDraftUsedWave: number;
   enemiesDefeated: number;

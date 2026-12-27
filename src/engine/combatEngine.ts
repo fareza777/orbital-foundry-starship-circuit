@@ -1,23 +1,36 @@
 /**
- * Orbital Foundry: Starship Circuit — AAA v3 60 FPS Portrait Orbital Combat Engine
+ * Orbital Foundry: Starship Circuit — AAA v4 "Massive Orbital Scale & Fluid Animation" Combat Engine
  *
- * Upgraded Features (P1 + P2 + P3):
- *  - Weapon Pod Gimbal Tracking & Recoil Kickback on wing mounts
- *  - Active Tactical Switch: CAPACITOR SURGE / CRYO VENT (charges per 22 routed pulses;
- *    unleashes all-weapons mega volley + Cryo EMP projectile wipe + full thermal cooldown!)
- *  - Multi-Part Destructible Station-Core Bosses: 4 individual orbiting defense pylons /
- *    mirror petals with separate HP pools that shatter off + Phase 2 Telegraphed Laser Sweeps!
- *  - Dynamic WebGL2 Point Light emissions from explosions, railgun flashes & mega-discharges
- *  - Directional Hexagonal Sapphire Shield Impact Lattice + Redline Overdrive Thermal Shimmer
- *  - Orbit Sector Route Modifiers (`asteroid_belt`, `drone_convoy`, `solar_flare`) live in wave!
- *  - Boss Relic `br_rico_echo` (every 3 ricochets/pierces injects a free reactor feedback pulse!)
+ * v4 Flagship Upgrades:
+ *  - Multi-Layer Deep Orbital Parallax + 4 Dynamic Altitude Biomes + Silhouetted Orbital Megastructures
+ *  - True 2.5D Roll/Bank Perspective (WebGL2 u_bankRoll) + Volumetric Multi-Nozzle Plasma Thrusters + RCS Puffs
+ *  - Choreographed Launch Boost Drop-In (1.10x->1.0x camera), Boss Threat Pullback (0.92x),
+ *    1.45s Multi-Stage Chain-Detonation Boss Death, and Wave-Clear Auto-Vacuum Warp-Out!
+ *  - Coordinated Enemy Formations (V-Squadron, Shield Phalanx, Pincer Flanks + Edge Radar Chevrons)
+ *  - Mid-Wave Dynamic Setpieces: Meteor Shower Corridor & Armored Cargo Freighter Intercept!
+ *  - 4 Colossal Multi-Part Boss Megastructures calibrated from centralized WAVE_BALANCE_SPEC:
+ *      * Wave 3 / 7 Mini-Boss: Aegis Carrier Dreadnought (launches probe waves + 2 hangar pylons)
+ *      * Wave 5 Boss: Foundry Core Station (4 pylons + Phase 2 Crimson Sweep)
+ *      * Wave 10 Boss: Helios Solar Array (4 mirror petals + Twin Solar Sweeps)
+ *      * Wave 15+ Apex Boss: Zenith Orbital Ring-Station (6 weapon batteries + armored core shutter!)
+ *  - Expanding Shockwave Rings, Asteroid Splitting into molten fragments, Weapon Pod Charge/Recoil,
+ *    Solar Beam contact sparks, and Circuit-to-Ship Mega Conduit Arcs!
  */
 
 import { ITEMS_BY_ID } from '../data/itemsCatalog';
-import { ORBIT_ROUTES, SHIPS_BY_ID, getAscensionModifier, mulberry32 } from '../data/shipsAndModes';
+import {
+  ORBIT_ROUTES,
+  SHIPS_BY_ID,
+  getAscensionModifier,
+  getBiomeForWave,
+  getWaveBalanceProfile,
+  mulberry32,
+  type OrbitalBiomeDef,
+  type WaveBalanceProfile,
+} from '../data/shipsAndModes';
 import { foleyAudio } from '../services/audioEngine';
 import { nativeBridge } from '../services/nativeBridge';
-import type { ActiveRunState, ItemDef, ThemeMode } from '../types';
+import type { ActiveRunState, ItemDef, TechBonuses, ThemeMode } from '../types';
 import { CircuitSimulator, type WeaponFireEvent } from './circuitEngine';
 import { pbrRenderer, type DynamicPointLight } from './webglRenderer';
 
@@ -36,7 +49,7 @@ interface BossTelegraph {
   x1: number;
   y1: number;
   angle: number;
-  charge: number;     // 0..0.85s telegraph warning, then fires for 0.45s
+  charge: number;
   maxCharge: number;
   firing: boolean;
   fireTtl: number;
@@ -45,7 +58,18 @@ interface BossTelegraph {
 interface EnemyEntity {
   active: boolean;
   id: number;
-  kind: 'probe' | 'drone' | 'relay' | 'mortar' | 'asteroid' | 'debris' | 'boss_foundry' | 'boss_helios';
+  kind:
+    | 'probe'
+    | 'drone'
+    | 'relay'
+    | 'mortar'
+    | 'asteroid'
+    | 'debris'
+    | 'freighter'
+    | 'boss_aegis_carrier'
+    | 'boss_foundry'
+    | 'boss_helios'
+    | 'boss_zenith_ring';
   spriteKey: string;
   x: number;
   y: number;
@@ -62,9 +86,12 @@ interface EnemyEntity {
   chillTimer: number;
   phaseTimer: number;
   isBoss: boolean;
+  isFragment?: boolean;
   scrapValue: number;
   pylons?: BossPylon[];
   laserCd?: number;
+  hangarLaunchCd?: number;
+  shutterOpen?: boolean; // Zenith Ring-Station exposed reactor core window
 }
 
 interface Projectile {
@@ -96,6 +123,33 @@ interface BeamEffect {
   ttl: number;
   maxTtl: number;
   jagged?: boolean;
+}
+
+interface ShockwaveRing {
+  x: number;
+  y: number;
+  r: number;
+  maxR: number;
+  color: string;
+  lineW: number;
+  ttl: number;
+  maxTtl: number;
+}
+
+interface MeteorLaneWarning {
+  x: number;
+  width: number;
+  ttl: number;
+  maxTtl: number;
+  fired: boolean;
+}
+
+interface EdgeChevron {
+  x: number;
+  y: number;
+  side: 'left' | 'right' | 'top';
+  color: string;
+  ttl: number;
 }
 
 interface Particle {
@@ -155,6 +209,57 @@ interface ActiveLightPulse {
   maxTtl: number;
 }
 
+interface BossChainDetonation {
+  active: boolean;
+  x: number;
+  y: number;
+  radius: number;
+  spriteKey: string;
+  rot: number;
+  timer: number;
+  duration: number;
+  nextPopAt: number;
+  isFinalCampaign: boolean;
+}
+
+interface ParallaxMegastructure {
+  kind: 'truss' | 'ring' | 'crane';
+  x: number;
+  y: number;
+  scale: number;
+  speed: number;
+  rot: number;
+  spin: number;
+}
+
+// Per-ship exact aft nozzle coordinates (relative to ship center in CSS px)
+const SHIP_NOZZLES: Record<string, Array<{ ox: number; oy: number; width: number }>> = {
+  delta_interceptor: [
+    { ox: -7, oy: 33, width: 7.5 },
+    { ox: 7, oy: 33, width: 7.5 },
+  ],
+  twin_reactor: [
+    { ox: -18, oy: 32, width: 8.5 },
+    { ox: 18, oy: 32, width: 8.5 },
+  ],
+  ring_carrier: [
+    { ox: -12, oy: 34, width: 7.0 },
+    { ox: 0, oy: 36, width: 9.0 },
+    { ox: 12, oy: 34, width: 7.0 },
+  ],
+  rail_barge: [
+    { ox: -15, oy: 34, width: 9.5 },
+    { ox: 15, oy: 34, width: 9.5 },
+  ],
+  solar_skimmer: [
+    { ox: 0, oy: 33, width: 10.0 },
+  ],
+  drone_hive: [
+    { ox: -13, oy: 32, width: 7.5 },
+    { ox: 13, oy: 32, width: 7.5 },
+  ],
+};
+
 export interface CombatHudSnapshot {
   hull: number;
   maxHull: number;
@@ -168,14 +273,17 @@ export interface CombatHudSnapshot {
   waveTimeLeft: number;
   waveDuration: number;
   wave: number;
+  biomeLabel: string;
   bossName: string | null;
   bossHpRatio: number;
   bossPylonsLeft: number;
+  bossStatusHint: string | null;
   pulsesPerSec: number;
-  surgeChargePct: number;   // 0..100 for Active SURGE/VENT tactical button
+  surgeChargePct: number;
   routeTag: string;
   solarFlareActive: boolean;
   shieldRebootReady: boolean;
+  alertBanner: string | null;
 }
 
 export interface CombatWaveResult {
@@ -203,6 +311,8 @@ export class OrbitalCombatEngine {
   private dpr = 1;
 
   private run: ActiveRunState;
+  private balance: WaveBalanceProfile;
+  private biome: OrbitalBiomeDef;
   private circuit: CircuitSimulator;
   private theme: ThemeMode;
   private reducedFlash: boolean;
@@ -219,12 +329,24 @@ export class OrbitalCombatEngine {
   private shakeTimer = 0;
   private shakeMag = 0;
 
+  // Cinematic Choreography & Camera Zoom State
+  private phase: 'launch_intro' | 'active' | 'boss_detonate' | 'warp_out' = 'launch_intro';
+  private phaseTimer = 0;
+  private pendingOutcome: CombatWaveResult['outcome'] = 'wave_cleared';
+  private camZoom = 1.1;
+  private targetCamZoom = 1.0;
+  private alertBanner: string | null = null;
+  private alertBannerTimer = 0;
+  private bossChain: BossChainDetonation | null = null;
+
   // Player state
   private px = 195;
   private py = 560;
   private pvx = 0;
   private pvy = 0;
   private bankAngle = 0;
+  private bankRoll = 0; // -1..1 passed to WebGL2 2.5D roll-bank shader!
+  private thrustPower = 1.0;
   private hull = 100;
   private maxHull = 100;
   private shield = 50;
@@ -238,8 +360,9 @@ export class OrbitalCombatEngine {
   private scrapBonusMult = 1.0;
 
   // Active Tactical Switch (SURGE / CRYO VENT)
-  private surgeCharge = 0; // 0..22 pulses
+  private surgeCharge = 0;
   private readonly surgeRequired = 22;
+  private surgeFlareTimer = 0;
   private ricoEchoCounter = 0;
 
   // Solar Flare periodic orbital weather event
@@ -254,31 +377,38 @@ export class OrbitalCombatEngine {
   private keys = new Set<string>();
   private rcsPuffCd = 0;
 
-  // Mounted wing weapon pods with live gimbal angle & recoil kickback!
+  // Mounted wing weapon pods with live gimbal angle, recoil & charge-up glow!
   private mountedPods: Array<{
     spriteKey: string;
     ox: number;
     oy: number;
     aimRot: number;
     recoil: number;
+    chargeGlow: number;
   }> = [];
   private escorts: EscortSat[] = [];
 
   // Wave & entity pools
-  private waveDuration = 60;
+  private waveDuration = 40;
   private waveElapsed = 0;
-  private spawnTimer = 0;
+  private spawnTimer = 0.6;
+  private formationCounter = 0;
+  private midEventTriggered = false;
   private bossSpawned = false;
   private bossDefeatedInWave = false;
   private nextEnemyId = 1;
   private enemies: EnemyEntity[] = [];
   private projectiles: Projectile[] = [];
   private beams: BeamEffect[] = [];
+  private shockwaves: ShockwaveRing[] = [];
+  private meteorLanes: MeteorLaneWarning[] = [];
+  private chevrons: EdgeChevron[] = [];
   private telegraphs: BossTelegraph[] = [];
   private particles: Particle[] = [];
   private pickups: Pickup[] = [];
   private ticks: FloatingTick[] = [];
   private lightPulses: ActiveLightPulse[] = [];
+  private parallaxProps: ParallaxMegastructure[] = [];
 
   // Telemetry counters
   private scrapEarned = 0;
@@ -307,6 +437,7 @@ export class OrbitalCombatEngine {
     theme: ThemeMode;
     reducedFlash: boolean;
     hangarUpgrades: { hullPlating: number; reactorOutput: number; scrapMagnet: number };
+    techBonuses?: TechBonuses;
     onHudUpdate: (snap: CombatHudSnapshot) => void;
     onWaveFinish: (res: CombatWaveResult) => void;
   }) {
@@ -322,29 +453,41 @@ export class OrbitalCombatEngine {
     this.onHudUpdate = opts.onHudUpdate;
     this.onWaveFinish = opts.onWaveFinish;
 
+    this.balance = getWaveBalanceProfile(opts.run.wave);
+    this.biome = getBiomeForWave(opts.run.wave);
     this.rng = mulberry32((opts.run.seed ^ (opts.run.wave * 2654435761)) >>> 0);
     this.circuit = new CircuitSimulator(
       opts.run.shipId,
       opts.run.placedChips,
       opts.run.relicIds,
       opts.hangarUpgrades.reactorOutput,
-      opts.run.bossRelicIds || []
+      opts.run.bossRelicIds || [],
+      opts.run.unlockedSlots || [],
+      opts.techBonuses
     );
 
+    const tech = opts.techBonuses;
     const ship = SHIPS_BY_ID[opts.run.shipId] || SHIPS_BY_ID.delta_interceptor;
     const sum = this.circuit.summary;
     const route = ORBIT_ROUTES[opts.run.selectedRoute || 'standard'];
-    this.maxHull = ship.baseHull + sum.totalMaxHullBonus + opts.hangarUpgrades.hullPlating * 18;
-    this.maxShield = ship.baseShield + sum.totalMaxShieldBonus;
+    const hullBonus = tech ? tech.maxHullBonus : opts.hangarUpgrades.hullPlating * 18;
+    const shieldBonus = tech ? tech.maxShieldBonus : 0;
+    const speedTechPct = tech ? tech.moveSpeedPct : 0;
+    const pickupBonus = tech ? tech.pickupRangeBonusPx : opts.hangarUpgrades.scrapMagnet * 16;
+    const scrapTechPct = tech ? tech.scrapYieldPct : 0;
+
+    this.maxHull = ship.baseHull + sum.totalMaxHullBonus + hullBonus;
+    this.maxShield = ship.baseShield + sum.totalMaxShieldBonus + shieldBonus;
     this.hull = Math.min(this.maxHull, opts.run.hull > 0 ? opts.run.hull : this.maxHull);
     this.shield = this.maxShield;
-    this.moveSpeed = 305 * ship.baseSpeed * (1 + sum.moveSpeedBonusPct / 100);
-    this.pickupRange = (96 + opts.hangarUpgrades.scrapMagnet * 16) * (1 + sum.pickupRangeBonusPct / 100);
+    this.moveSpeed = 308 * ship.baseSpeed * (1 + (sum.moveSpeedBonusPct + speedTechPct) / 100);
+    this.pickupRange = (98 + pickupBonus) * (1 + sum.pickupRangeBonusPct / 100);
     const asc = getAscensionModifier(opts.run.ascension);
-    this.scrapBonusMult = 1 + (sum.scrapBonusPct + asc.titaniumBonusPct + route.scrapBonusPct) / 100;
-
-    const isBossWave = opts.run.wave % 5 === 0;
-    this.waveDuration = isBossWave ? 80 : opts.run.wave === 1 ? 45 : 60;
+    this.scrapBonusMult = 1 + (sum.scrapBonusPct + asc.titaniumBonusPct + route.scrapBonusPct + scrapTechPct) / 100;
+    this.waveDuration = this.balance.durationSec;
+    if (tech && tech.startSurgePct > 0) {
+      this.surgeCharge = Math.round((this.surgeRequired * tech.startSurgePct) / 100);
+    }
 
     const podOffsets = [
       { ox: -22, oy: -4 },
@@ -364,7 +507,7 @@ export class OrbitalCombatEngine {
               : def.weaponType === 'plasma_torch' || def.weaponType === 'arc_emitter'
                 ? 'pod_plasma_torch'
                 : 'pod_railgun';
-        this.mountedPods.push({ spriteKey: key, ...podOffsets[pIdx++], aimRot: 0, recoil: 0 });
+        this.mountedPods.push({ spriteKey: key, ...podOffsets[pIdx++], aimRot: 0, recoil: 0, chargeGlow: 0 });
       }
     }
 
@@ -382,6 +525,13 @@ export class OrbitalCombatEngine {
         totalSats++;
       }
     }
+
+    // Seed Multi-Layer Deep Orbital Parallax Megastructures!
+    this.parallaxProps = [
+      { kind: 'ring', x: 0.78, y: 0.28, scale: 1.0, speed: 12, rot: 0.2, spin: 0.08 },
+      { kind: 'truss', x: 0.14, y: 0.55, scale: 1.0, speed: 24, rot: -0.35, spin: 0 },
+      { kind: 'crane', x: 0.86, y: 0.85, scale: 0.9, speed: 32, rot: 0.15, spin: 0.03 },
+    ];
 
     pbrRenderer.attachCanvas(this.glCanvas);
 
@@ -407,7 +557,13 @@ export class OrbitalCombatEngine {
 
     this.resize();
     this.px = this.width * 0.5;
-    this.py = this.height * 0.74;
+    // Start below frame for dramatic Launch Boost Drop-In choreography!
+    this.py = this.height + 68;
+    this.phase = 'launch_intro';
+    this.phaseTimer = 0;
+    this.camZoom = 1.1;
+    this.targetCamZoom = 1.0;
+    this.showAlert(`${this.biome.altitudeLabel} // WAVE ${opts.run.wave}`, 1.7);
   }
 
   setTheme(theme: ThemeMode) {
@@ -419,30 +575,43 @@ export class OrbitalCombatEngine {
     if (!p) this.lastTs = performance.now();
   }
 
+  private showAlert(text: string, duration = 2.1) {
+    this.alertBanner = text;
+    this.alertBannerTimer = duration;
+    this.emitHud();
+  }
+
+  private spawnShockwave(x: number, y: number, maxR: number, color: string, lineW = 3.5, duration = 0.34) {
+    if (this.shockwaves.length > 18) this.shockwaves.shift();
+    this.shockwaves.push({ x, y, r: 8, maxR, color, lineW, ttl: duration, maxTtl: duration });
+  }
+
   /** Active 1-tap Tactical Switch: Unleashes Mega Capacitor Volley + Cryo EMP Thermal Vent! */
   triggerTacticalSurgeVent(): boolean {
-    if (this.surgeCharge < this.surgeRequired || !this.running || this.paused) return false;
+    if (this.surgeCharge < this.surgeRequired || !this.running || this.paused || this.phase === 'warp_out') return false;
     this.surgeCharge = 0;
+    this.surgeFlareTimer = 0.75;
     const events = this.circuit.triggerThermalVentAndSurge();
     for (const ev of events) {
       this.executeWeaponFire(ev);
     }
-    // Clear hostile bullets inside a 260px Cryo EMP radius & chill nearby foes
     for (const pr of this.projectiles) {
-      if (!pr.friendly && Math.hypot(pr.x - this.px, pr.y - this.py) < 280) {
+      if (!pr.friendly && Math.hypot(pr.x - this.px, pr.y - this.py) < 290) {
         pr.active = false;
         this.spawnVfx(pr.x, pr.y, 3, 3, 28, 0.18);
       }
     }
     for (const e of this.enemies) {
-      if (e.active && Math.hypot(e.x - this.px, e.y - this.py) < 260) {
-        this.damageEnemy(e, 34, true, true);
+      if (e.active && Math.hypot(e.x - this.px, e.y - this.py) < 275) {
+        this.damageEnemy(e, 38, true, true);
       }
     }
+    this.spawnShockwave(this.px, this.py, 295, '#38BDF8', 6.0, 0.42);
+    this.spawnShockwave(this.px, this.py, 220, '#FACC15', 3.5, 0.34);
     this.spawnVfx(this.px, this.py, 2, 3, 260, 0.48);
-    this.emitDynamicLight(this.px, this.py, 320, 0.3, 0.88, 1.0, 0.45);
-    this.shakeTimer = 0.24;
-    this.shakeMag = 7.5;
+    this.emitDynamicLight(this.px, this.py, 340, 0.3, 0.88, 1.0, 0.5);
+    this.shakeTimer = 0.26;
+    this.shakeMag = 8.0;
     foleyAudio.playCryoVent();
     nativeBridge.haptic('heavy');
     this.emitHud();
@@ -452,11 +621,12 @@ export class OrbitalCombatEngine {
   triggerEmergencyShieldReboot() {
     this.run.shieldRebootUsed = true;
     this.shield = this.maxShield;
-    this.hull = Math.min(this.maxHull, Math.max(this.hull, Math.round(this.maxHull * 0.45)));
+    this.hull = Math.min(this.maxHull, Math.max(this.hull, Math.round(this.maxHull * 0.48)));
     this.invulnTimer = 2.6;
     for (const pr of this.projectiles) {
       if (!pr.friendly) pr.active = false;
     }
+    this.spawnShockwave(this.px, this.py, 240, '#38BDF8', 5.0, 0.45);
     this.spawnVfx(this.px, this.py, 2, 3, 195, 0.55);
     this.emitDynamicLight(this.px, this.py, 280, 0.25, 0.78, 1.0, 0.42);
     foleyAudio.playMegaCapacitor();
@@ -468,6 +638,7 @@ export class OrbitalCombatEngine {
     if (this.running) return;
     this.running = true;
     this.lastTs = performance.now();
+    foleyAudio.playThrusterBoost();
     this.emitHud();
     const loop = (ts: number) => {
       if (!this.running) return;
@@ -507,7 +678,9 @@ export class OrbitalCombatEngine {
     this.bgCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.fxCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.px = Math.max(30, Math.min(this.width - 30, this.px));
-    this.py = Math.max(85, Math.min(this.height - 65, this.py));
+    if (this.phase !== 'launch_intro' && this.phase !== 'warp_out') {
+      this.py = Math.max(85, Math.min(this.height - 65, this.py));
+    }
   }
 
   private handlePointerDown(e: PointerEvent) {
@@ -519,18 +692,20 @@ export class OrbitalCombatEngine {
   }
 
   private handlePointerMove(e: PointerEvent) {
-    if (!this.pointerActive || e.pointerId !== this.pointerId || this.paused) return;
+    if (!this.pointerActive || e.pointerId !== this.pointerId || this.paused || this.phase === 'warp_out') return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
     this.px = Math.max(28, Math.min(this.width - 28, this.px + dx * 1.18));
-    this.py = Math.max(88, Math.min(this.height - 68, this.py + dy * 1.18));
+    if (this.phase !== 'launch_intro') {
+      this.py = Math.max(88, Math.min(this.height - 68, this.py + dy * 1.18));
+    }
     this.pvx = dx * 28;
     this.pvy = dy * 28;
     if (Math.abs(dx) > 2.2 && this.rcsPuffCd <= 0) {
       this.spawnRcsPuff(dx > 0 ? -1 : 1);
-      this.rcsPuffCd = 0.08;
+      this.rcsPuffCd = 0.075;
     }
   }
 
@@ -548,23 +723,23 @@ export class OrbitalCombatEngine {
 
   private spawnRcsPuff(side: number) {
     this.particles.push({
-      x: this.px + side * 22,
+      x: this.px + side * 24,
       y: this.py + 8,
-      vx: side * (55 + Math.random() * 40),
-      vy: 35 + Math.random() * 35,
-      size: 16 + Math.random() * 10,
+      vx: side * (62 + Math.random() * 44),
+      vy: 38 + Math.random() * 35,
+      size: 16 + Math.random() * 11,
       vfxCol: Math.floor(Math.random() * 4),
       vfxRow: 0,
       rot: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
       spin: 0,
-      life: 0.22,
-      maxLife: 0.22,
+      life: 0.24,
+      maxLife: 0.24,
       additive: true,
     });
   }
 
   private spawnVfx(x: number, y: number, col: number, row: number, size: number, life: number) {
-    if (this.particles.length > 220) return;
+    if (this.particles.length > 240) return;
     this.particles.push({
       x,
       y,
@@ -582,27 +757,41 @@ export class OrbitalCombatEngine {
   }
 
   private spawnDebrisBurst(x: number, y: number, count: number, color: string, isBoss = false) {
-    for (let i = 0; i < count && this.particles.length < 240; i++) {
+    for (let i = 0; i < count && this.particles.length < 260; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = (isBoss ? 115 : 65) + Math.random() * (isBoss ? 230 : 135);
+      const spd = (isBoss ? 120 : 65) + Math.random() * (isBoss ? 250 : 140);
       this.particles.push({
         x,
         y,
         vx: Math.cos(a) * spd,
         vy: Math.sin(a) * spd,
-        size: (isBoss ? 9 : 5) + Math.random() * 7,
+        size: (isBoss ? 10 : 5) + Math.random() * 7,
         vfxCol: -1,
         vfxRow: -1,
         rot: Math.random() * Math.PI * 2,
         spin: (Math.random() - 0.5) * 14,
-        life: 0.35 + Math.random() * 0.45,
-        maxLife: 0.8,
+        life: 0.35 + Math.random() * 0.48,
+        maxLife: 0.85,
         additive: false,
         color,
       });
     }
-    this.spawnVfx(x, y, isBoss ? 1 : 0, 3, isBoss ? 175 : 64, isBoss ? 0.52 : 0.26);
-    this.emitDynamicLight(x, y, isBoss ? 340 : 185, 1.0, 0.52, 0.14, isBoss ? 0.48 : 0.22);
+    this.spawnVfx(x, y, isBoss ? 1 : 0, 3, isBoss ? 185 : 66, isBoss ? 0.55 : 0.26);
+    this.emitDynamicLight(x, y, isBoss ? 360 : 190, 1.0, 0.52, 0.14, isBoss ? 0.52 : 0.22);
+  }
+
+  private beginWarpOut(outcome: CombatWaveResult['outcome']) {
+    if (this.phase === 'warp_out') return;
+    this.phase = 'warp_out';
+    this.phaseTimer = 0;
+    this.pendingOutcome = outcome;
+    this.telegraphs = [];
+    this.meteorLanes = [];
+    for (const pr of this.projectiles) {
+      if (!pr.friendly) pr.active = false;
+    }
+    this.showAlert(outcome === 'victory' ? 'ORBIT SECURED // EXTRACTING' : `WAVE ${this.run.wave} CLEARED // DOCKING`, 1.1);
+    foleyAudio.playThrusterBoost();
   }
 
   private update(dt: number) {
@@ -612,12 +801,143 @@ export class OrbitalCombatEngine {
     }
 
     this.simTime += dt;
-    this.waveElapsed += dt;
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.playerFlash > 0) this.playerFlash = Math.max(0, this.playerFlash - dt * 5);
     if (this.shieldImpactTimer > 0) this.shieldImpactTimer = Math.max(0, this.shieldImpactTimer - dt * 2.8);
     if (this.rcsPuffCd > 0) this.rcsPuffCd -= dt;
     if (this.shakeTimer > 0) this.shakeTimer -= dt;
+    if (this.surgeFlareTimer > 0) this.surgeFlareTimer = Math.max(0, this.surgeFlareTimer - dt);
+    if (this.alertBannerTimer > 0) {
+      this.alertBannerTimer -= dt;
+      if (this.alertBannerTimer <= 0) this.alertBanner = null;
+    }
+
+    // Smooth camera zoom interpolation (Launch settle 1.10->1.0, Boss pullback 1.0->0.92, Warp-out 1.0->1.06)
+    const hasBoss = this.enemies.some((e) => e.isBoss && e.active) || !!this.bossChain;
+    this.targetCamZoom =
+      this.phase === 'launch_intro' ? 1.0 : this.phase === 'warp_out' ? 1.06 : hasBoss ? 0.92 : 1.0;
+    this.camZoom += (this.targetCamZoom - this.camZoom) * Math.min(1, dt * 4.5);
+
+    // Advance deep parallax megastructures
+    const speedBoost = this.phase === 'launch_intro' ? 2.6 : this.phase === 'warp_out' ? 4.2 : 1.0;
+    for (const pr of this.parallaxProps) {
+      pr.y += ((pr.speed * speedBoost) / Math.max(400, this.height)) * dt;
+      pr.rot += pr.spin * dt;
+      if (pr.y > 1.32) {
+        pr.y = -0.32;
+        pr.x = 0.14 + this.rng() * 0.72;
+      }
+    }
+
+    // CHOREOGRAPHY PHASE 1: Launch Boost Entry (0.72s)
+    if (this.phase === 'launch_intro') {
+      this.phaseTimer += dt;
+      const t = Math.min(1, this.phaseTimer / 0.72);
+      const easeOut = 1 - Math.pow(1 - t, 3);
+      const targetY = this.height * 0.74;
+      this.py = (this.height + 68) * (1 - easeOut) + targetY * easeOut;
+      this.thrustPower = 2.2 - easeOut * 1.1;
+      if (t >= 1) {
+        this.phase = 'active';
+        this.spawnShockwave(this.px, this.py + 28, 72, '#38BDF8', 2.6, 0.28);
+      }
+      this.updateEffects(dt);
+      return;
+    }
+
+    // CHOREOGRAPHY PHASE 3: Wave-Clear Auto-Vacuum + Afterburner Warp-Out (0.85s)
+    if (this.phase === 'warp_out') {
+      this.phaseTimer += dt;
+      // Hyper-magnet all remaining Titanium & Solar Cells straight into the ship!
+      for (let i = this.pickups.length - 1; i >= 0; i--) {
+        const pk = this.pickups[i];
+        const dx = this.px - pk.x;
+        const dy = this.py - pk.y;
+        const dist = Math.hypot(dx, dy);
+        pk.x += (dx / Math.max(1, dist)) * 960 * dt;
+        pk.y += (dy / Math.max(1, dist)) * 960 * dt;
+        if (dist < 34) {
+          if (pk.kind === 'solar_cell') this.solarCellsEarned++;
+          else this.scrapEarned += Math.max(1, Math.round(pk.value * this.scrapBonusMult));
+          foleyAudio.playScrapClink();
+          this.pickups.splice(i, 1);
+        }
+      }
+      this.thrustPower = 2.5;
+      if (this.phaseTimer > 0.34) {
+        const accel = (this.phaseTimer - 0.34) / 0.51;
+        this.py -= (420 + accel * 1150) * dt;
+      }
+      this.updateEffects(dt);
+      if (this.phaseTimer >= 0.85) {
+        this.finishWave(this.pendingOutcome);
+      }
+      return;
+    }
+
+    // CHOREOGRAPHY PHASE 2B: 1.45s Multi-Stage Boss Chain Detonation!
+    if (this.bossChain && this.bossChain.active) {
+      const bc = this.bossChain;
+      bc.timer += dt;
+      this.shakeTimer = 0.14;
+      this.shakeMag = 6 + (bc.timer / bc.duration) * 8;
+      if (bc.timer >= bc.nextPopAt && bc.timer < bc.duration - 0.1) {
+        bc.nextPopAt = bc.timer + 0.16;
+        const a = Math.random() * Math.PI * 2;
+        const dist = Math.random() * bc.radius * 0.85;
+        const ex = bc.x + Math.cos(a) * dist;
+        const ey = bc.y + Math.sin(a) * dist;
+        this.spawnDebrisBurst(ex, ey, 10, '#F59E0B', false);
+        this.spawnShockwave(ex, ey, 95, '#FACC15', 3.5, 0.28);
+        this.hitstopTimer = 0.022;
+        foleyAudio.playExplosion(false);
+        nativeBridge.haptic('medium');
+      }
+      if (bc.timer >= bc.duration) {
+        // FINAL COLOSSAL CORE SHATTER!
+        bc.active = false;
+        this.bossChain = null;
+        this.bossDefeatedInWave = true;
+        this.hitstopTimer = 0.036;
+        this.shakeTimer = 0.52;
+        this.shakeMag = 14;
+        foleyAudio.playExplosion(true);
+        nativeBridge.haptic('heavy');
+        this.spawnDebrisBurst(bc.x, bc.y, 46, '#EA580C', true);
+        this.spawnShockwave(bc.x, bc.y, 320, '#F59E0B', 7.5, 0.55);
+        this.spawnShockwave(bc.x, bc.y, 240, '#FFFFFF', 4.5, 0.42);
+        this.emitDynamicLight(bc.x, bc.y, 420, 1.0, 0.72, 0.22, 0.65);
+
+        // Golden Titanium & Solar Cell Fountain!
+        const dropCount = this.balance.isMiniBoss ? 9 : 14;
+        for (let k = 0; k < dropCount; k++) {
+          const a = (k * Math.PI * 2) / dropCount + Math.random() * 0.2;
+          const spd = 85 + Math.random() * 80;
+          this.pickups.push({
+            x: bc.x + Math.cos(a) * 22,
+            y: bc.y + Math.sin(a) * 22,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            kind: k % 4 === 0 ? 'solar_cell' : 'titanium',
+            value: k % 4 === 0 ? 1 : 6,
+            rot: Math.random() * 6,
+            life: 16,
+          });
+        }
+        this.phase = 'active';
+        // After a brief moment to collect or watch scatter, warp out cleanly!
+        const nextOutcome: CombatWaveResult['outcome'] = bc.isFinalCampaign ? 'victory' : 'wave_cleared';
+        window.setTimeout(() => {
+          if (this.running && this.phase === 'active') this.beginWarpOut(nextOutcome);
+        }, 620);
+      }
+      this.updatePickups(dt);
+      this.updateEffects(dt);
+      return;
+    }
+
+    // ACTIVE COMBAT LOOP
+    this.waveElapsed += dt;
 
     // Periodic Solar Flare Orbit Sector Event
     const route = ORBIT_ROUTES[this.run.selectedRoute || 'standard'];
@@ -644,7 +964,7 @@ export class OrbitalCombatEngine {
       this.py = Math.max(88, Math.min(this.height - 68, this.py + this.pvy * dt));
       if (Math.abs(kx) > 0 && this.rcsPuffCd <= 0) {
         this.spawnRcsPuff(kx > 0 ? -1 : 1);
-        this.rcsPuffCd = 0.11;
+        this.rcsPuffCd = 0.1;
       }
     } else if (!this.pointerActive) {
       this.pvx *= 0.82;
@@ -653,32 +973,20 @@ export class OrbitalCombatEngine {
 
     const targetBank = Math.max(-0.24, Math.min(0.24, this.pvx * 0.00085));
     this.bankAngle += (targetBank - this.bankAngle) * Math.min(1, dt * 14);
+    const targetRoll = Math.max(-1, Math.min(1, this.pvx / 220));
+    this.bankRoll += (targetRoll - this.bankRoll) * Math.min(1, dt * 11);
+    const targetThrust = this.surgeFlareTimer > 0 ? 1.9 : this.pvy < -30 ? 1.55 : this.pvy > 40 ? 0.72 : 1.05;
+    this.thrustPower += (targetThrust - this.thrustPower) * Math.min(1, dt * 10);
 
-    // Update wing weapon pod gimbal tracking & recoil spring recovery!
+    // Update wing weapon pod gimbal tracking, recoil spring & charge glow!
     const nearestForGimbal = this.findNearestEnemy(this.px, this.py, 520);
     for (const pod of this.mountedPods) {
       pod.recoil = Math.max(0, pod.recoil - dt * 26);
+      pod.chargeGlow = Math.max(0, pod.chargeGlow - dt * 4.5);
       const wantRot = nearestForGimbal
         ? Math.max(-0.55, Math.min(0.55, Math.atan2(nearestForGimbal.y - this.py, nearestForGimbal.x - this.px) + Math.PI * 0.5))
         : this.bankAngle;
       pod.aimRot += (wantRot - pod.aimRot) * Math.min(1, dt * 12);
-    }
-
-    if (Math.random() < dt * 26) {
-      this.particles.push({
-        x: this.px + (Math.random() - 0.5) * 14,
-        y: this.py + 30,
-        vx: (Math.random() - 0.5) * 16,
-        vy: 120 + Math.random() * 55,
-        size: 16 + Math.random() * 10,
-        vfxCol: 0,
-        vfxRow: 0,
-        rot: 0,
-        spin: 0,
-        life: 0.16,
-        maxLife: 0.16,
-        additive: true,
-      });
     }
 
     // 1. STEP LIVE INTERNAL CIRCUIT ENGINE
@@ -690,7 +998,20 @@ export class OrbitalCombatEngine {
     if (circRes.megaDischarges > 0) {
       foleyAudio.playMegaCapacitor();
       nativeBridge.haptic('medium');
-      this.emitDynamicLight(this.px, this.py - 18, 220, 1.0, 0.78, 0.18, 0.25);
+      this.spawnShockwave(this.px, this.py - 12, 86, '#FACC15', 3.0, 0.26);
+      this.emitDynamicLight(this.px, this.py - 18, 230, 1.0, 0.78, 0.18, 0.25);
+      // Visual golden conduit lightning leaping from bottom-left mini PCB straight to the ship!
+      this.beams.push({
+        x1: 38,
+        y1: this.height - 46,
+        x2: this.px,
+        y2: this.py + 8,
+        color: '#FACC15',
+        width: 3.4,
+        ttl: 0.18,
+        maxTtl: 0.18,
+        jagged: true,
+      });
     }
 
     const solarShdMult = this.solarFlareActive ? 2.0 : 1.0;
@@ -718,7 +1039,7 @@ export class OrbitalCombatEngine {
       sat.fireCd -= dt * satRateMult;
       if (sat.fireCd <= 0 && this.enemies.length > 0) {
         sat.fireCd = 0.72;
-        const target = this.findNearestEnemy(sat.x, sat.y, 400);
+        const target = this.findNearestEnemy(sat.x, sat.y, 420);
         if (target) {
           const ang = Math.atan2(target.y - sat.y, target.x - sat.x);
           this.spawnFriendlyProjectile(
@@ -737,34 +1058,50 @@ export class OrbitalCombatEngine {
       }
     }
 
-    // 3. WAVE DIRECTOR & MULTI-PART BOSS SPAWNER
-    const isBossWave = this.run.wave % 5 === 0;
-    if (isBossWave && !this.bossSpawned && this.waveElapsed >= 2.0) {
-      this.spawnStationBoss();
+    // 3. WAVE DIRECTOR: 4 BOSS MEGASTRUCTURES + FORMATIONS + MID-WAVE EVENTS!
+    const hasWaveBoss = this.balance.bossKind !== null;
+    if (hasWaveBoss && !this.bossSpawned && this.waveElapsed >= 2.2) {
+      this.spawnWaveBoss();
+    }
+
+    // Mid-wave Dynamic Setpiece Event (~44% into non-boss waves!)
+    if (!hasWaveBoss && !this.midEventTriggered && this.waveElapsed >= this.waveDuration * 0.44) {
+      this.midEventTriggered = true;
+      if (this.run.wave % 2 === 0 || this.run.selectedRoute === 'asteroid_belt') {
+        this.triggerMeteorCorridorEvent();
+      } else {
+        this.spawnArmoredCargoFreighter();
+      }
     }
 
     const asc = getAscensionModifier(this.run.ascension);
+    const aliveNonBoss = this.enemies.filter((e) => e.active && !e.isBoss).length;
     this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0 && (!isBossWave || !this.bossDefeatedInWave)) {
-      const wavePressure = 1 + (this.run.wave - 1) * 0.14;
-      const baseInterval = isBossWave ? 2.6 : Math.max(0.42, 1.32 / (wavePressure * asc.spawnRateMult));
-      this.spawnTimer = baseInterval;
-      this.spawnWaveUnit();
+    if (
+      this.spawnTimer <= 0 &&
+      (!hasWaveBoss || !this.bossDefeatedInWave) &&
+      aliveNonBoss < this.balance.maxAliveEnemies
+    ) {
+      const baseInt = hasWaveBoss ? 3.2 : Math.max(0.52, this.balance.spawnIntervalSec / asc.spawnRateMult);
+      this.spawnTimer = baseInt;
+      this.formationCounter++;
+      if (!hasWaveBoss && this.formationCounter % 4 === 0) {
+        this.spawnCoordinatedFormation();
+      } else {
+        this.spawnWaveUnit();
+      }
     }
 
     // 4. UPDATE ALL ENTITIES
+    this.updateMeteorLanes(dt);
     this.updateEnemies(dt);
     this.updateBossTelegraphs(dt);
     this.updateProjectiles(dt);
     this.updatePickups(dt);
     this.updateEffects(dt);
 
-    if (isBossWave && this.bossSpawned && this.bossDefeatedInWave && !this.enemies.some((e) => e.isBoss)) {
-      this.finishWave(this.run.mode === 'orbit_campaign' && this.run.wave >= this.run.maxWaves ? 'victory' : 'wave_cleared');
-      return;
-    }
-    if (!isBossWave && this.waveElapsed >= this.waveDuration) {
-      this.finishWave(this.run.mode === 'orbit_campaign' && this.run.wave >= this.run.maxWaves ? 'victory' : 'wave_cleared');
+    if (!hasWaveBoss && this.waveElapsed >= this.waveDuration) {
+      this.beginWarpOut(this.run.mode === 'orbit_campaign' && this.run.wave >= this.run.maxWaves ? 'victory' : 'wave_cleared');
       return;
     }
 
@@ -784,10 +1121,11 @@ export class OrbitalCombatEngine {
     const ricochet = (def.stats.ricochet || 0) + ev.extraRicochet;
     const count = (def.stats.projectileCount || 1) + (ev.isMega && def.weaponType === 'flak_cannon' ? 3 : 0);
 
-    // Kick back a mounted wing pod visually!
+    // Kick back & flash mounted wing pod!
     if (this.mountedPods.length > 0) {
       const pod = this.mountedPods[Math.abs(ev.chip.x + ev.chip.y) % this.mountedPods.length];
-      pod.recoil = ev.isMega ? 6.5 : 4.0;
+      pod.recoil = ev.isMega ? 7.0 : 4.2;
+      pod.chargeGlow = 1.0;
     }
 
     const rlkTier = this.circuit.getSynergyTier('Rail-Kinetic');
@@ -804,7 +1142,7 @@ export class OrbitalCombatEngine {
     if (def.weaponType === 'solar_mirror') {
       foleyAudio.playSolarBeam(ev.isMega);
       const dmg = finalDmg * slrMult;
-      this.emitDynamicLight(muzzleX, muzzleY, 160, 1.0, 0.85, 0.25, 0.14);
+      this.emitDynamicLight(muzzleX, muzzleY, 165, 1.0, 0.85, 0.25, 0.14);
       for (let i = 0; i < count; i++) {
         const spread = (i - (count - 1) * 0.5) * 0.14;
         this.fireSolarBeam(muzzleX, muzzleY, baseAngle + spread, dmg, ev.isMega, ev.isCryo, slrTier >= 2);
@@ -864,6 +1202,9 @@ export class OrbitalCombatEngine {
       );
     }
     this.spawnVfx(muzzleX, muzzleY, ev.isMega ? 2 : 1, 1, ev.isMega ? 62 : 34, 0.16);
+    if (ev.isMega || hyperBurst) {
+      this.spawnShockwave(muzzleX, muzzleY, 54, '#38BDF8', 2.4, 0.18);
+    }
     this.emitDynamicLight(muzzleX, muzzleY, 150, 0.32, 0.86, 1.0, 0.12);
   }
 
@@ -889,24 +1230,28 @@ export class OrbitalCombatEngine {
     let firstHit: EnemyEntity | null = null;
     for (const e of this.enemies) {
       if (!e.active) continue;
-      // Also check boss destructible pylons!
       if (e.pylons) {
         for (const py of e.pylons) {
           if (!py.active) continue;
           const t = Math.max(0, Math.min(1, ((py.x - sx) * dx + (py.y - sy) * dy) / lenSq));
           if (Math.hypot(py.x - (sx + t * dx), py.y - (sy + t * dy)) <= 22 + beamWidth) {
             this.damageBossPylon(e, py, damage, isMega);
+            this.spawnVfx(py.x, py.y, 1, 2, 34, 0.15);
           }
         }
       }
       const t = Math.max(0, Math.min(1, ((e.x - sx) * dx + (e.y - sy) * dy) / lenSq));
-      if (Math.hypot(e.x - (sx + t * dx), e.y - (sy + t * dy)) <= e.radius + beamWidth * 0.8) {
+      const hx = sx + t * dx;
+      const hy = sy + t * dy;
+      if (Math.hypot(e.x - hx, e.y - hy) <= e.radius + beamWidth * 0.8) {
         this.damageEnemy(e, damage, isCryo, isMega);
+        // Sizzling solar contact sparks at exact impact coordinate!
+        this.spawnVfx(hx, hy, 1, 2, isMega ? 48 : 28, 0.15);
         if (!firstHit) firstHit = e;
       }
     }
     if (refract && firstHit) {
-      const near = this.findNearestEnemy(firstHit.x, firstHit.y, 190, firstHit.id);
+      const near = this.findNearestEnemy(firstHit.x, firstHit.y, 195, firstHit.id);
       if (near) {
         this.beams.push({ x1: firstHit.x, y1: firstHit.y, x2: near.x, y2: near.y, color: '#F59E0B', width: 4.5, ttl: 0.16, maxTtl: 0.16 });
         this.damageEnemy(near, damage * 0.65, isCryo, false);
@@ -921,7 +1266,7 @@ export class OrbitalCombatEngine {
     let curDmg = damage;
     for (let j = 0; j < maxJumps; j++) {
       let best: EnemyEntity | null = null;
-      let bestD = j === 0 ? 480 : 220;
+      let bestD = j === 0 ? 480 : 225;
       for (const e of this.enemies) {
         if (!e.active || visited.has(e.id)) continue;
         const d = Math.hypot(e.x - curX, e.y - curY);
@@ -939,8 +1284,8 @@ export class OrbitalCombatEngine {
         y2: best.y,
         color: isCryo ? '#38BDF8' : '#FBBF24',
         width: isMega ? 7.0 : 3.6,
-        ttl: 0.20,
-        maxTtl: 0.20,
+        ttl: 0.2,
+        maxTtl: 0.2,
         jagged: true,
       });
       this.spawnVfx(best.x, best.y, 2, 2, isMega ? 54 : 32, 0.18);
@@ -952,11 +1297,12 @@ export class OrbitalCombatEngine {
   }
 
   private triggerShieldPulseWave() {
+    this.spawnShockwave(this.px, this.py, 175, '#38BDF8', 4.0, 0.35);
     this.spawnVfx(this.px, this.py, 2, 3, 210, 0.42);
     for (const e of this.enemies) {
       if (!e.active) continue;
       if (Math.hypot(e.x - this.px, e.y - this.py) < 165) {
-        this.damageEnemy(e, 26, true, false);
+        this.damageEnemy(e, 28, true, false);
       }
     }
   }
@@ -994,61 +1340,272 @@ export class OrbitalCombatEngine {
     });
   }
 
+  // ===========================================================================
+  // COORDINATED FORMATIONS + MID-WAVE EVENTS (METEOR CORRIDOR & CARGO FREIGHTER)
+  // ===========================================================================
+
+  private spawnCoordinatedFormation() {
+    const asc = getAscensionModifier(this.run.ascension);
+    const hpMult = this.balance.enemyHpMult * asc.enemyHpMult;
+    const spdMult = asc.enemySpeedMult;
+    const formPick = this.formationCounter % 3;
+
+    if (formPick === 0) {
+      // V-SQUADRON INTERCEPTOR FORMATION (3-5 units flying in crisp chevron!)
+      const cx = 75 + this.rng() * (this.width - 150);
+      const count = this.run.wave >= 4 ? 5 : 3;
+      const half = Math.floor(count / 2);
+      this.chevrons.push({ x: cx, y: 18, side: 'top', color: '#F59E0B', ttl: 1.1 });
+      for (let i = -half; i <= half; i++) {
+        const isDrone = this.run.wave >= 2 && Math.abs(i) === 1;
+        this.enemies.push({
+          active: true,
+          id: this.nextEnemyId++,
+          kind: isDrone ? 'drone' : 'probe',
+          spriteKey: isDrone ? 'enemy_drone_interceptor' : 'enemy_probe_scout',
+          x: Math.max(26, Math.min(this.width - 26, cx + i * 36)),
+          y: -26 - Math.abs(i) * 28,
+          vx: 0,
+          vy: 96 * spdMult,
+          rot: 0,
+          spin: 0,
+          radius: 19,
+          hp: (isDrone ? 36 : 28) * hpMult,
+          maxHp: (isDrone ? 36 : 28) * hpMult,
+          shield: 0,
+          fireCd: 1.4 + Math.abs(i) * 0.35,
+          flash: 0,
+          chillTimer: 0,
+          phaseTimer: i * 0.6,
+          isBoss: false,
+          scrapValue: 5,
+        });
+      }
+    } else if (formPick === 1 && this.run.wave >= 2) {
+      // FLANKING PINCER DROP WITH SCREEN-EDGE RADAR CHEVRONS!
+      for (const side of [-1, 1] as const) {
+        const y = 120 + this.rng() * 140;
+        this.chevrons.push({
+          x: side < 0 ? 16 : this.width - 16,
+          y,
+          side: side < 0 ? 'left' : 'right',
+          color: '#EA580C',
+          ttl: 1.2,
+        });
+        this.enemies.push({
+          active: true,
+          id: this.nextEnemyId++,
+          kind: 'drone',
+          spriteKey: 'enemy_drone_interceptor',
+          x: side < 0 ? -24 : this.width + 24,
+          y,
+          vx: -side * 125 * spdMult,
+          vy: 52 * spdMult,
+          rot: 0,
+          spin: 0,
+          radius: 20,
+          hp: 40 * hpMult,
+          maxHp: 40 * hpMult,
+          shield: 0,
+          fireCd: 1.3,
+          flash: 0,
+          chillTimer: 0,
+          phaseTimer: 0,
+          isBoss: false,
+          scrapValue: 6,
+        });
+      }
+    } else {
+      // SHIELD PHALANX (1 Armored Shield Relay escorted by 2 flank probes)
+      const cx = 85 + this.rng() * (this.width - 170);
+      this.enemies.push({
+        active: true,
+        id: this.nextEnemyId++,
+        kind: 'relay',
+        spriteKey: 'enemy_shield_relay',
+        x: cx,
+        y: -30,
+        vx: 0,
+        vy: 54 * spdMult,
+        rot: 0,
+        spin: 1.15,
+        radius: 25,
+        hp: 64 * hpMult,
+        maxHp: 64 * hpMult,
+        shield: 28 * hpMult,
+        fireCd: 2.2,
+        flash: 0,
+        chillTimer: 0,
+        phaseTimer: 0,
+        isBoss: false,
+        scrapValue: 9,
+      });
+      for (const side of [-1, 1]) {
+        this.enemies.push({
+          active: true,
+          id: this.nextEnemyId++,
+          kind: 'probe',
+          spriteKey: 'enemy_probe_scout',
+          x: Math.max(24, Math.min(this.width - 24, cx + side * 44)),
+          y: -14,
+          vx: 0,
+          vy: 56 * spdMult,
+          rot: 0,
+          spin: 0,
+          radius: 19,
+          hp: 30 * hpMult,
+          maxHp: 30 * hpMult,
+          shield: 0,
+          fireCd: 1.6,
+          flash: 0,
+          chillTimer: 0,
+          phaseTimer: side,
+          isBoss: false,
+          scrapValue: 5,
+        });
+      }
+    }
+  }
+
+  private triggerMeteorCorridorEvent() {
+    foleyAudio.playBossAlert();
+    this.showAlert('METEOR CORRIDOR // SHATTER FOR JACKPOT SCRAP!', 2.3);
+    const lanes = 3;
+    for (let i = 0; i < lanes; i++) {
+      const x = 52 + ((this.width - 104) / (lanes - 1)) * i + (this.rng() - 0.5) * 32;
+      this.meteorLanes.push({ x, width: 46, ttl: 1.35, maxTtl: 1.35, fired: false });
+    }
+  }
+
+  private updateMeteorLanes(dt: number) {
+    const asc = getAscensionModifier(this.run.ascension);
+    const hpMult = this.balance.enemyHpMult * asc.enemyHpMult;
+    for (let i = this.meteorLanes.length - 1; i >= 0; i--) {
+      const lane = this.meteorLanes[i];
+      lane.ttl -= dt;
+      if (lane.ttl <= 0 && !lane.fired) {
+        lane.fired = true;
+        // Launch fast heavy iron-nickel boulder down the warned corridor!
+        this.enemies.push({
+          active: true,
+          id: this.nextEnemyId++,
+          kind: 'asteroid',
+          spriteKey: `asteroid_${1 + Math.floor(this.rng() * 3)}`,
+          x: lane.x,
+          y: -38,
+          vx: (this.rng() - 0.5) * 18,
+          vy: 235 * asc.enemySpeedMult,
+          rot: this.rng() * 6.28,
+          spin: (this.rng() - 0.5) * 4.5,
+          radius: 31,
+          hp: 58 * hpMult,
+          maxHp: 58 * hpMult,
+          shield: 0,
+          fireCd: 99,
+          flash: 0,
+          chillTimer: 0,
+          phaseTimer: 0,
+          isBoss: false,
+          isFragment: false,
+          scrapValue: 13,
+        });
+        this.meteorLanes.splice(i, 1);
+      }
+    }
+  }
+
+  private spawnArmoredCargoFreighter() {
+    const asc = getAscensionModifier(this.run.ascension);
+    const hp = 190 * this.balance.enemyHpMult * asc.enemyHpMult;
+    const fromLeft = this.rng() < 0.5;
+    foleyAudio.playBossAlert();
+    this.showAlert('ARMORED CARGO FREIGHTER // INTERCEPT FOR BONUS LOOT!', 2.4);
+    this.chevrons.push({
+      x: fromLeft ? 16 : this.width - 16,
+      y: 165,
+      side: fromLeft ? 'left' : 'right',
+      color: '#FACC15',
+      ttl: 1.6,
+    });
+    this.enemies.push({
+      active: true,
+      id: this.nextEnemyId++,
+      kind: 'freighter',
+      spriteKey: 'enemy_cargo_freighter',
+      x: fromLeft ? -36 : this.width + 36,
+      y: 165,
+      vx: fromLeft ? 62 : -62,
+      vy: 6,
+      rot: fromLeft ? Math.PI * 0.5 : -Math.PI * 0.5,
+      spin: 0,
+      radius: 30,
+      hp,
+      maxHp: hp,
+      shield: hp * 0.2,
+      fireCd: 99,
+      flash: 0,
+      chillTimer: 0,
+      phaseTimer: 0,
+      isBoss: false,
+      scrapValue: 26,
+    });
+  }
+
   private spawnWaveUnit() {
     const asc = getAscensionModifier(this.run.ascension);
     const routeId = this.run.selectedRoute || 'standard';
-    const waveScale = (1 + (this.run.wave - 1) * 0.24) * asc.enemyHpMult * (routeId === 'drone_convoy' ? 1.15 : 1.0);
+    const waveScale = this.balance.enemyHpMult * asc.enemyHpMult * (routeId === 'drone_convoy' ? 1.12 : 1.0);
     const spdScale = asc.enemySpeedMult;
     const roll = this.rng();
 
     let kind: EnemyEntity['kind'] = 'probe';
     let spriteKey = 'enemy_probe_scout';
     let radius = 20;
-    let hp = 32 * waveScale;
-    let speed = 78 * spdScale;
-    let scrapValue = 4;
+    let hp = 30 * waveScale;
+    let speed = 80 * spdScale;
+    let scrapValue = 5;
 
-    const astCut = routeId === 'asteroid_belt' ? 0.50 : 0.26;
+    const astCut = routeId === 'asteroid_belt' ? 0.50 : 0.25;
     if (roll < astCut) {
       kind = 'asteroid';
       spriteKey = `asteroid_${1 + Math.floor(this.rng() * 3)}`;
-      radius = 23 + this.rng() * 10;
-      hp = 46 * waveScale;
-      speed = (58 + this.rng() * 38) * spdScale;
+      radius = 24 + this.rng() * 9;
+      hp = 44 * waveScale;
+      speed = (60 + this.rng() * 36) * spdScale;
       scrapValue = 6;
     } else if (roll < astCut + 0.08) {
       kind = 'debris';
       spriteKey = 'debris_panel';
       radius = 21;
-      hp = 26 * waveScale;
-      speed = 70 * spdScale;
+      hp = 24 * waveScale;
+      speed = 72 * spdScale;
       scrapValue = 4;
     } else if (roll < 0.66) {
       kind = 'probe';
       spriteKey = 'enemy_probe_scout';
       radius = 20;
-      hp = 34 * waveScale;
-      speed = 84 * spdScale;
+      hp = 32 * waveScale;
+      speed = 86 * spdScale;
       scrapValue = 5;
     } else if (roll < 0.82 && this.run.wave >= 2) {
       kind = 'drone';
       spriteKey = 'enemy_drone_interceptor';
       radius = 21;
-      hp = 42 * waveScale;
-      speed = 115 * spdScale;
+      hp = 40 * waveScale;
+      speed = 114 * spdScale;
       scrapValue = 6;
     } else if (roll < 0.92 && this.run.wave >= 3) {
       kind = 'relay';
       spriteKey = 'enemy_shield_relay';
       radius = 25;
-      hp = 68 * waveScale;
+      hp = 64 * waveScale;
       speed = 55 * spdScale;
       scrapValue = 8;
     } else if (this.run.wave >= 4 || routeId === 'drone_convoy') {
       kind = 'mortar';
       spriteKey = 'enemy_mortar_barge';
       radius = 28;
-      hp = 96 * waveScale;
+      hp = 92 * waveScale;
       speed = 46 * spdScale;
       scrapValue = 11;
     }
@@ -1068,7 +1625,7 @@ export class OrbitalCombatEngine {
       radius,
       hp,
       maxHp: hp,
-      shield: kind === 'relay' ? hp * 0.45 : 0,
+      shield: kind === 'relay' ? hp * 0.42 : 0,
       fireCd: 1.2 + this.rng() * 1.5,
       flash: 0,
       chillTimer: 0,
@@ -1078,48 +1635,68 @@ export class OrbitalCombatEngine {
     });
   }
 
-  private spawnStationBoss() {
+  private spawnWaveBoss() {
+    const bKind = this.balance.bossKind;
+    if (!bKind) return;
     this.bossSpawned = true;
-    const isHelios = this.run.wave % 10 === 0;
     const asc = getAscensionModifier(this.run.ascension);
-    const hp = (isHelios ? 1850 : 1250) * (1 + (this.run.wave - 5) * 0.18) * asc.enemyHpMult;
-    const pylonHp = Math.round(hp * 0.20);
-    const pylons: BossPylon[] = [0, 1, 2, 3].map((i) => ({
+    const hp = Math.round(this.balance.bossBaseHp * asc.enemyHpMult);
+    const pylonCount = this.balance.bossPylonCount;
+    const pylonHp = Math.round(hp * this.balance.bossPylonHpRatio);
+    const isZenith = bKind === 'boss_zenith_ring';
+    const isCarrier = bKind === 'boss_aegis_carrier';
+    const orbitDist = isZenith ? 86 : isCarrier ? 58 : 64;
+
+    const pylons: BossPylon[] = Array.from({ length: pylonCount }, (_, i) => ({
       active: true,
-      angleOffset: (i * Math.PI) / 2,
-      orbitDist: 64,
+      angleOffset: isCarrier ? (i === 0 ? Math.PI : 0) : (i * Math.PI * 2) / pylonCount,
+      orbitDist,
       hp: pylonHp,
       maxHp: pylonHp,
       flash: 0,
       x: this.width * 0.5,
-      y: -110,
+      y: -120,
     }));
+
+    const spriteKey =
+      bKind === 'boss_aegis_carrier'
+        ? 'boss_aegis_carrier'
+        : bKind === 'boss_helios'
+          ? 'boss_helios_array'
+          : bKind === 'boss_zenith_ring'
+            ? 'boss_zenith_ring'
+            : 'boss_foundry_core';
 
     this.enemies.push({
       active: true,
       id: this.nextEnemyId++,
-      kind: isHelios ? 'boss_helios' : 'boss_foundry',
-      spriteKey: isHelios ? 'boss_helios_array' : 'boss_foundry_core',
+      kind: bKind,
+      spriteKey,
       x: this.width * 0.5,
-      y: -110,
-      vx: 38,
-      vy: 42,
+      y: -120,
+      vx: isZenith ? 24 : 38,
+      vy: 48,
       rot: 0,
-      spin: 0.36,
-      radius: 68,
+      spin: isCarrier ? 0 : isZenith ? 0.24 : 0.36,
+      radius: isZenith ? 88 : isCarrier ? 58 : 68,
       hp,
       maxHp: hp,
-      shield: hp * 0.15,
+      shield: Math.round(hp * 0.12),
       fireCd: 1.6,
       laserCd: 4.5,
+      hangarLaunchCd: 4.2,
+      shutterOpen: true,
       flash: 0,
       chillTimer: 0,
       phaseTimer: 0,
       isBoss: true,
-      scrapValue: 55,
+      scrapValue: this.balance.isMiniBoss ? 40 : 65,
       pylons,
     });
-    foleyAudio.playExplosion(false);
+
+    foleyAudio.playBossAlert();
+    nativeBridge.haptic('heavy');
+    this.showAlert(`ORBITAL THREAT // ${this.balance.bossTitle || 'STATION BOSS'}`, 2.4);
     this.emitHud();
   }
 
@@ -1127,8 +1704,7 @@ export class OrbitalCombatEngine {
     if (!py.active) return;
     py.hp -= dmg;
     py.flash = 1;
-    // Partial kinetic transfer to station core
-    boss.hp = Math.max(1, boss.hp - dmg * 0.35);
+    boss.hp = Math.max(1, boss.hp - dmg * 0.36);
     if (this.ticks.length < 28) {
       this.ticks.push({
         x: py.x,
@@ -1142,13 +1718,13 @@ export class OrbitalCombatEngine {
     }
     if (py.hp <= 0) {
       py.active = false;
-      this.hitstopTimer = 0.025;
-      this.shakeTimer = 0.28;
-      this.shakeMag = 8;
+      this.hitstopTimer = 0.028;
+      this.shakeTimer = 0.3;
+      this.shakeMag = 9;
       foleyAudio.playExplosion(true);
       nativeBridge.haptic('heavy');
       this.spawnDebrisBurst(py.x, py.y, 18, '#F59E0B', false);
-      // Drop bonus scrap burst from shattered pylon!
+      this.spawnShockwave(py.x, py.y, 110, '#F59E0B', 4.0, 0.32);
       for (let k = 0; k < 4; k++) {
         const a = Math.random() * Math.PI * 2;
         this.pickups.push({
@@ -1173,21 +1749,20 @@ export class OrbitalCombatEngine {
         tg.charge += dt;
         if (tg.charge >= tg.maxCharge) {
           tg.firing = true;
-          tg.fireTtl = 0.48;
+          tg.fireTtl = 0.46;
           foleyAudio.playSolarBeam(true);
           this.shakeTimer = 0.16;
-          this.shakeMag = 5;
+          this.shakeMag = 5.5;
         }
       } else {
         tg.fireTtl -= dt;
-        // Sweeping beam hit check against player core
         const ex = tg.x1 + Math.cos(tg.angle) * 760;
         const ey = tg.y1 + Math.sin(tg.angle) * 760;
         const dx = ex - tg.x1;
         const dy = ey - tg.y1;
         const t = Math.max(0, Math.min(1, ((this.px - tg.x1) * dx + (this.py - tg.y1) * dy) / (dx * dx + dy * dy)));
-        if (Math.hypot(this.px - (tg.x1 + t * dx), this.py - (tg.y1 + t * dy)) < 18) {
-          this.applyPlayerDamage(18, Math.atan2(tg.y1 - this.py, tg.x1 - this.px));
+        if (Math.hypot(this.px - (tg.x1 + t * dx), this.py - (tg.y1 + t * dy)) < 17) {
+          this.applyPlayerDamage(Math.round(this.balance.enemyBulletDmg * 1.45), Math.atan2(tg.y1 - this.py, tg.x1 - this.px));
         }
         if (tg.fireTtl <= 0) {
           this.telegraphs.splice(i, 1);
@@ -1198,6 +1773,8 @@ export class OrbitalCombatEngine {
 
   private updateEnemies(dt: number) {
     const cryoTier = this.circuit.getSynergyTier('Cryo-Cool');
+    const bDmg = this.balance.enemyBulletDmg;
+
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (!e.active) {
@@ -1212,15 +1789,22 @@ export class OrbitalCombatEngine {
       e.rot += e.spin * dt * chillFactor;
 
       if (e.isBoss) {
-        if (e.y < 148) {
+        const hoverY = e.kind === 'boss_zenith_ring' ? 156 : 146;
+        if (e.y < hoverY) {
           e.y += e.vy * dt;
         } else {
           e.x += e.vx * dt * chillFactor;
-          if (e.x < 94 || e.x > this.width - 94) e.vx *= -1;
-          e.y = 148 + Math.sin(e.phaseTimer * 1.1) * 18;
+          const margin = e.kind === 'boss_zenith_ring' ? 112 : 90;
+          if (e.x < margin || e.x > this.width - margin) e.vx *= -1;
+          e.y = hoverY + Math.sin(e.phaseTimer * 1.05) * 16;
         }
 
-        // Sync destructible radial defense pylons around Boss frame
+        // Zenith Ring-Station Core Shutter cycles every 8s (5s EXPOSED 135% dmg, 3s ARMORED 55% dmg)
+        if (e.kind === 'boss_zenith_ring') {
+          e.shutterOpen = (e.phaseTimer % 8.0) < 5.2;
+        }
+
+        // Sync destructible radial defense pylons
         let activePylons = 0;
         if (e.pylons) {
           for (const py of e.pylons) {
@@ -1229,27 +1813,60 @@ export class OrbitalCombatEngine {
             if (py.flash > 0) py.flash = Math.max(0, py.flash - dt * 6);
             const a = e.rot + py.angleOffset;
             py.x = e.x + Math.cos(a) * py.orbitDist;
-            py.y = e.y + Math.sin(a) * py.orbitDist;
+            py.y = e.y + Math.sin(a) * (e.kind === 'boss_aegis_carrier' ? py.orbitDist * 0.45 : py.orbitDist);
           }
         }
 
-        // Radial volley cadence scales with remaining pylons; Phase 2 (<=2 pylons) unlocks Telegraphed Laser Sweeps!
+        // Aegis Carrier Dreadnought: deploys twin autonomous scout probes from side flight-decks!
+        if (e.kind === 'boss_aegis_carrier' && e.y >= 110) {
+          e.hangarLaunchCd = (e.hangarLaunchCd ?? 4.2) - dt * chillFactor;
+          if (e.hangarLaunchCd <= 0 && this.enemies.length < 11) {
+            e.hangarLaunchCd = activePylons > 0 ? 4.4 : 6.2;
+            const asc = getAscensionModifier(this.run.ascension);
+            for (const s of [-1, 1]) {
+              this.enemies.push({
+                active: true,
+                id: this.nextEnemyId++,
+                kind: 'drone',
+                spriteKey: 'enemy_drone_interceptor',
+                x: e.x + s * 42,
+                y: e.y + 24,
+                vx: s * 55,
+                vy: 105 * asc.enemySpeedMult,
+                rot: 0,
+                spin: 0,
+                radius: 18,
+                hp: 28 * this.balance.enemyHpMult * asc.enemyHpMult,
+                maxHp: 28 * this.balance.enemyHpMult * asc.enemyHpMult,
+                shield: 0,
+                fireCd: 1.6,
+                flash: 0,
+                chillTimer: 0,
+                phaseTimer: 0,
+                isBoss: false,
+                scrapValue: 4,
+              });
+            }
+          }
+        }
+
+        // Radial bullet volley cadence
         e.fireCd -= dt * chillFactor;
-        if (e.fireCd <= 0) {
-          e.fireCd = e.kind === 'boss_helios' ? 1.45 : 1.65;
-          const spokes = Math.max(5, 4 + activePylons * 2);
-          const offset = e.phaseTimer * 0.75;
+        if (e.fireCd <= 0 && e.y >= 95) {
+          e.fireCd = e.kind === 'boss_zenith_ring' ? 1.35 : e.kind === 'boss_helios' ? 1.48 : 1.7;
+          const spokes = Math.max(5, (e.kind === 'boss_zenith_ring' ? 6 : 4) + activePylons * 2);
+          const offset = e.phaseTimer * 0.72;
           for (let k = 0; k < spokes; k++) {
             const a = offset + (k * Math.PI * 2) / spokes;
             this.projectiles.push({
               active: true,
               friendly: false,
-              x: e.x + Math.cos(a) * 52,
-              y: e.y + Math.sin(a) * 52,
+              x: e.x + Math.cos(a) * (e.radius * 0.75),
+              y: e.y + Math.sin(a) * (e.radius * 0.75),
               vx: Math.cos(a) * 165,
               vy: Math.sin(a) * 165,
               radius: 6,
-              damage: 14,
+              damage: Math.round(bDmg * 1.15),
               pierce: 1,
               ricochet: 0,
               isMega: false,
@@ -1262,72 +1879,82 @@ export class OrbitalCombatEngine {
           }
         }
 
-        // Telegraphed Boss Targeting Laser!
-        e.laserCd = (e.laserCd ?? 4.5) - dt * chillFactor * (activePylons <= 2 ? 1.35 : 0.85);
-        if (e.laserCd <= 0 && e.y >= 120) {
-          e.laserCd = activePylons <= 2 ? 3.8 : 5.6;
+        // Telegraphed Boss Targeting Lasers! (Helios & Zenith fire twin cross-sweeps in Phase 2!)
+        e.laserCd = (e.laserCd ?? 4.5) - dt * chillFactor * (activePylons <= 2 ? 1.3 : 0.85);
+        if (e.laserCd <= 0 && e.y >= 115) {
+          e.laserCd = activePylons <= 2 ? 3.8 : 5.5;
           const aim = Math.atan2(this.py - e.y, this.px - e.x);
-          this.telegraphs.push({
-            x1: e.x,
-            y1: e.y,
-            angle: aim,
-            charge: 0,
-            maxCharge: 0.85,
-            firing: false,
-            fireTtl: 0,
-          });
+          const dual = (e.kind === 'boss_helios' || e.kind === 'boss_zenith_ring') && activePylons <= 2;
+          const offsets = dual ? [-0.22, 0.22] : [0];
+          for (const off of offsets) {
+            this.telegraphs.push({
+              x1: e.x,
+              y1: e.y,
+              angle: aim + off,
+              charge: 0,
+              maxCharge: 0.9,
+              firing: false,
+              fireTtl: 0,
+            });
+          }
         }
       } else {
-        if (e.kind === 'drone') {
-          const dx = this.px - e.x;
-          e.vx += Math.sign(dx) * 95 * dt;
-          e.vx = Math.max(-135, Math.min(135, e.vx));
-        } else if (e.kind === 'probe') {
-          e.vx = Math.sin(e.phaseTimer * 2.2) * 56;
-        }
-        e.x += e.vx * dt * chillFactor;
-        e.y += e.vy * dt * chillFactor;
-        if (e.x < e.radius + 8) {
-          e.x = e.radius + 8;
-          e.vx = Math.abs(e.vx);
-        } else if (e.x > this.width - e.radius - 8) {
-          e.x = this.width - e.radius - 8;
-          e.vx = -Math.abs(e.vx);
-        }
+        if (e.kind === 'freighter') {
+          e.x += e.vx * dt * chillFactor;
+          e.y += e.vy * dt * chillFactor;
+          if (e.x < -70 || e.x > this.width + 70) e.active = false;
+        } else {
+          if (e.kind === 'drone') {
+            const dx = this.px - e.x;
+            e.vx += Math.sign(dx) * 95 * dt;
+            e.vx = Math.max(-135, Math.min(135, e.vx));
+          } else if (e.kind === 'probe') {
+            e.vx = Math.sin(e.phaseTimer * 2.2) * 56;
+          }
+          e.x += e.vx * dt * chillFactor;
+          e.y += e.vy * dt * chillFactor;
+          if (e.x < e.radius + 8) {
+            e.x = e.radius + 8;
+            e.vx = Math.abs(e.vx);
+          } else if (e.x > this.width - e.radius - 8) {
+            e.x = this.width - e.radius - 8;
+            e.vx = -Math.abs(e.vx);
+          }
 
-        if (e.kind === 'probe' || e.kind === 'mortar' || e.kind === 'drone') {
-          e.fireCd -= dt * chillFactor;
-          if (e.fireCd <= 0 && e.y > 40 && e.y < this.height * 0.65) {
-            e.fireCd = e.kind === 'mortar' ? 2.4 : 2.9;
-            const aim = Math.atan2(this.py - e.y, this.px - e.x);
-            const shots = e.kind === 'mortar' ? 3 : 1;
-            for (let s = 0; s < shots; s++) {
-              const a = aim + (s - (shots - 1) * 0.5) * 0.25;
-              this.projectiles.push({
-                active: true,
-                friendly: false,
-                x: e.x,
-                y: e.y + 12,
-                vx: Math.cos(a) * (e.kind === 'mortar' ? 155 : 195),
-                vy: Math.sin(a) * (e.kind === 'mortar' ? 155 : 195),
-                radius: e.kind === 'mortar' ? 7 : 5.5,
-                damage: e.kind === 'mortar' ? 14 : 10,
-                pierce: 1,
-                ricochet: 0,
-                isMega: false,
-                isCryo: false,
-                style: e.kind === 'mortar' ? 'enemy_mine' : 'enemy_bolt',
-                life: 0,
-                maxLife: 4.2,
-                hitIds: [],
-              });
+          if (e.kind === 'probe' || e.kind === 'mortar' || e.kind === 'drone') {
+            e.fireCd -= dt * chillFactor;
+            if (e.fireCd <= 0 && e.y > 40 && e.y < this.height * 0.65) {
+              e.fireCd = e.kind === 'mortar' ? 2.45 : 2.95;
+              const aim = Math.atan2(this.py - e.y, this.px - e.x);
+              const shots = e.kind === 'mortar' ? 3 : 1;
+              for (let s = 0; s < shots; s++) {
+                const a = aim + (s - (shots - 1) * 0.5) * 0.25;
+                this.projectiles.push({
+                  active: true,
+                  friendly: false,
+                  x: e.x,
+                  y: e.y + 12,
+                  vx: Math.cos(a) * (e.kind === 'mortar' ? 155 : 192),
+                  vy: Math.sin(a) * (e.kind === 'mortar' ? 155 : 192),
+                  radius: e.kind === 'mortar' ? 7 : 5.5,
+                  damage: e.kind === 'mortar' ? Math.round(bDmg * 1.25) : bDmg,
+                  pierce: 1,
+                  ricochet: 0,
+                  isMega: false,
+                  isCryo: false,
+                  style: e.kind === 'mortar' ? 'enemy_mine' : 'enemy_bolt',
+                  life: 0,
+                  maxLife: 4.2,
+                  hitIds: [],
+                });
+              }
             }
           }
         }
       }
 
       if (Math.hypot(e.x - this.px, e.y - this.py) < e.radius + 18) {
-        this.applyPlayerDamage(e.isBoss ? 24 : 15, Math.atan2(e.y - this.py, e.x - this.px));
+        this.applyPlayerDamage(e.isBoss ? Math.round(bDmg * 1.9) : Math.round(bDmg * 1.35), Math.atan2(e.y - this.py, e.x - this.px));
         if (!e.isBoss) {
           e.hp -= 45;
           e.flash = 1;
@@ -1335,7 +1962,7 @@ export class OrbitalCombatEngine {
         }
       }
 
-      if (!e.isBoss && e.y > this.height + 64) {
+      if (!e.isBoss && e.kind !== 'freighter' && e.y > this.height + 64) {
         e.active = false;
       }
     }
@@ -1344,9 +1971,17 @@ export class OrbitalCombatEngine {
   private damageEnemy(e: EnemyEntity, dmg: number, isCryo: boolean, isMega: boolean) {
     if (!e.active) return;
     let finalDmg = dmg;
-    // Intact Boss Pylons reduce core hull damage by 40% until shattered!
+    let immuneTag = false;
     if (e.isBoss && e.pylons && e.pylons.some((p) => p.active)) {
-      finalDmg *= 0.6;
+      finalDmg *= 0.62;
+    }
+    if (e.kind === 'boss_zenith_ring') {
+      if (e.shutterOpen) {
+        finalDmg *= 1.35;
+      } else {
+        finalDmg *= 0.5;
+        immuneTag = true;
+      }
     }
     if (e.chillTimer > 0 && this.circuit.getSynergyTier('Cryo-Cool') >= 2) {
       finalDmg *= 1.25;
@@ -1369,8 +2004,8 @@ export class OrbitalCombatEngine {
       this.ticks.push({
         x: e.x + (Math.random() - 0.5) * 18,
         y: e.y - e.radius * 0.6,
-        text: `${Math.round(finalDmg)}`,
-        color: isMega ? '#FDE047' : isCryo ? '#67E8F9' : '#FFFFFF',
+        text: immuneTag ? `${Math.round(finalDmg)} ARMOR` : `${Math.round(finalDmg)}`,
+        color: immuneTag ? '#94A3B8' : isMega ? '#FDE047' : isCryo ? '#67E8F9' : '#FFFFFF',
         big: isMega || finalDmg >= 45,
         life: 0.55,
         maxLife: 0.55,
@@ -1390,46 +2025,95 @@ export class OrbitalCombatEngine {
 
     if (e.isBoss) {
       this.bossesDefeated++;
-      this.bossDefeatedInWave = true;
       this.telegraphs = [];
-      this.hitstopTimer = 0.034;
-      this.shakeTimer = 0.48;
-      this.shakeMag = 12;
-      foleyAudio.playExplosion(true);
-      nativeBridge.haptic('heavy');
-      this.spawnDebrisBurst(e.x, e.y, 38, '#EA580C', true);
-      for (let k = 0; k < 10; k++) {
-        const a = (k * Math.PI * 2) / 10;
-        this.pickups.push({
-          x: e.x + Math.cos(a) * 28,
-          y: e.y + Math.sin(a) * 28,
-          vx: Math.cos(a) * 70,
-          vy: Math.sin(a) * 70,
-          kind: k % 3 === 0 ? 'solar_cell' : 'titanium',
-          value: k % 3 === 0 ? 1 : 6,
-          rot: Math.random() * 6,
-          life: 16,
-        });
-      }
-    } else {
-      foleyAudio.playExplosion(false);
-      this.spawnDebrisBurst(e.x, e.y, 10, e.kind === 'asteroid' ? '#94A3B8' : '#F59E0B', false);
-      this.pickups.push({
+      // Launch 1.45s cinematic multi-stage chain detonation sequence!
+      this.bossChain = {
+        active: true,
         x: e.x,
         y: e.y,
-        vx: (Math.random() - 0.5) * 40,
-        vy: 34,
-        kind: Math.random() < 0.14 ? 'solar_cell' : 'titanium',
-        value: e.scrapValue,
-        rot: Math.random() * 6,
-        life: 12,
-      });
+        radius: e.radius,
+        spriteKey: e.spriteKey,
+        rot: e.rot,
+        timer: 0,
+        duration: 1.42,
+        nextPopAt: 0.04,
+        isFinalCampaign: this.run.mode === 'orbit_campaign' && this.run.wave >= this.run.maxWaves,
+      };
+      this.phase = 'boss_detonate';
+      this.showAlert('STATION REACTOR CRITICAL // DETONATING!', 1.5);
+      this.emitHud();
+      return;
     }
+
+    // ASTEROID SPLITTING: Large iron asteroids fracture into 2 spinning glowing chunks!
+    if (e.kind === 'asteroid' && !e.isFragment && e.radius >= 24 && this.enemies.length < 22) {
+      for (const side of [-1, 1]) {
+        this.enemies.push({
+          active: true,
+          id: this.nextEnemyId++,
+          kind: 'asteroid',
+          spriteKey: `asteroid_${1 + Math.floor(this.rng() * 3)}`,
+          x: e.x + side * 12,
+          y: e.y,
+          vx: side * (55 + this.rng() * 45),
+          vy: Math.max(45, e.vy * 0.72),
+          rot: this.rng() * 6.28,
+          spin: side * (4.2 + this.rng() * 2.5),
+          radius: Math.max(13, Math.round(e.radius * 0.55)),
+          hp: Math.max(14, e.maxHp * 0.34),
+          maxHp: Math.max(14, e.maxHp * 0.34),
+          shield: 0,
+          fireCd: 99,
+          flash: 1.0, // glowing hot fracture edge!
+          chillTimer: 0,
+          phaseTimer: 0,
+          isBoss: false,
+          isFragment: true,
+          scrapValue: Math.max(3, Math.round(e.scrapValue * 0.55)),
+        });
+      }
+      this.spawnShockwave(e.x, e.y, 48, '#FB923C', 2.4, 0.22);
+    }
+
+    // ARMORED CARGO FREIGHTER LOOT JACKPOT SHOWER!
+    if (e.kind === 'freighter') {
+      foleyAudio.playExplosion(true);
+      nativeBridge.haptic('heavy');
+      this.spawnDebrisBurst(e.x, e.y, 24, '#F59E0B', false);
+      this.spawnShockwave(e.x, e.y, 130, '#FACC15', 4.5, 0.38);
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI * 2) / 8;
+        this.pickups.push({
+          x: e.x,
+          y: e.y,
+          vx: Math.cos(a) * 78,
+          vy: Math.sin(a) * 78,
+          kind: k % 4 === 0 ? 'solar_cell' : 'titanium',
+          value: k % 4 === 0 ? 1 : 5,
+          rot: Math.random() * 6,
+          life: 15,
+        });
+      }
+      return;
+    }
+
+    foleyAudio.playExplosion(false);
+    this.spawnDebrisBurst(e.x, e.y, 11, e.kind === 'asteroid' ? '#94A3B8' : '#F59E0B', false);
+    this.pickups.push({
+      x: e.x,
+      y: e.y,
+      vx: (Math.random() - 0.5) * 40,
+      vy: 34,
+      kind: Math.random() < 0.14 ? 'solar_cell' : 'titanium',
+      value: e.scrapValue,
+      rot: Math.random() * 6,
+      life: 12,
+    });
   }
 
   private applyPlayerDamage(amount: number, impactAngle = -Math.PI * 0.5) {
-    if (this.invulnTimer > 0) return;
-    this.invulnTimer = 0.65;
+    if (this.invulnTimer > 0 || this.phase === 'warp_out' || this.phase === 'launch_intro') return;
+    this.invulnTimer = 0.68;
     this.playerFlash = 1.0;
     this.shakeTimer = 0.22;
     this.shakeMag = 6.5;
@@ -1490,7 +2174,6 @@ export class OrbitalCombatEngine {
         let consumed = false;
         for (const e of this.enemies) {
           if (!e.active) continue;
-          // Check boss destructible pylons FIRST!
           if (e.pylons) {
             for (const py of e.pylons) {
               if (!py.active) continue;
@@ -1563,7 +2246,7 @@ export class OrbitalCombatEngine {
       const dy = this.py - pk.y;
       const dist = Math.hypot(dx, dy);
       if (dist < this.pickupRange) {
-        const pull = 440 + (this.pickupRange - dist) * 3.2;
+        const pull = 460 + (this.pickupRange - dist) * 3.4;
         pk.vx = (dx / Math.max(1, dist)) * pull;
         pk.vy = (dy / Math.max(1, dist)) * pull;
       } else {
@@ -1573,10 +2256,10 @@ export class OrbitalCombatEngine {
       pk.x += pk.vx * dt;
       pk.y += pk.vy * dt;
 
-      if (dist < 26) {
+      if (dist < 28) {
         if (pk.kind === 'solar_cell') {
           this.solarCellsEarned += 1;
-          this.shield = Math.min(this.maxShield, this.shield + 6);
+          this.shield = Math.min(this.maxShield, this.shield + 7);
         } else {
           this.scrapEarned += Math.max(1, Math.round(pk.value * this.scrapBonusMult));
         }
@@ -1592,6 +2275,17 @@ export class OrbitalCombatEngine {
     for (let i = this.beams.length - 1; i >= 0; i--) {
       this.beams[i].ttl -= dt;
       if (this.beams[i].ttl <= 0) this.beams.splice(i, 1);
+    }
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.ttl -= dt;
+      const p = 1 - Math.max(0, sw.ttl / sw.maxTtl);
+      sw.r = 10 + (sw.maxR - 10) * (1 - Math.pow(1 - p, 2.2));
+      if (sw.ttl <= 0) this.shockwaves.splice(i, 1);
+    }
+    for (let i = this.chevrons.length - 1; i >= 0; i--) {
+      this.chevrons[i].ttl -= dt;
+      if (this.chevrons[i].ttl <= 0) this.chevrons.splice(i, 1);
     }
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const pt = this.particles[i];
@@ -1633,7 +2327,7 @@ export class OrbitalCombatEngine {
     cancelAnimationFrame(this.rafId);
     this.onWaveFinish({
       outcome,
-      scrapEarned: this.scrapEarned + (outcome !== 'defeat' ? 18 + this.run.wave * 5 : 0),
+      scrapEarned: this.scrapEarned + (outcome !== 'defeat' ? this.balance.completionScrapBonus : 0),
       solarCellsEarned: this.solarCellsEarned,
       enemiesDefeated: this.enemiesDefeated,
       asteroidsShattered: this.asteroidsShattered,
@@ -1649,6 +2343,16 @@ export class OrbitalCombatEngine {
     const boss = this.enemies.find((e) => e.isBoss && e.active);
     const pylonsLeft = boss?.pylons ? boss.pylons.filter((p) => p.active).length : 0;
     const route = ORBIT_ROUTES[this.run.selectedRoute || 'standard'];
+    let bossStatusHint: string | null = null;
+    if (boss) {
+      if (boss.kind === 'boss_zenith_ring') {
+        bossStatusHint = boss.shutterOpen ? 'CORE EXPOSED (+35% DMG)' : 'SHUTTER ARMORED';
+      } else if (pylonsLeft > 0) {
+        bossStatusHint = `${pylonsLeft} PYLONS ACTIVE`;
+      } else {
+        bossStatusHint = 'CORE VULNERABLE';
+      }
+    }
     this.onHudUpdate({
       hull: Math.round(this.hull),
       maxHull: Math.round(this.maxHull),
@@ -1662,40 +2366,111 @@ export class OrbitalCombatEngine {
       waveTimeLeft: Math.max(0, Math.ceil(this.waveDuration - this.waveElapsed)),
       waveDuration: this.waveDuration,
       wave: this.run.wave,
-      bossName: boss ? (boss.kind === 'boss_helios' ? 'HELIOS SOLAR ARRAY' : 'FOUNDRY CORE STATION') : null,
+      biomeLabel: this.biome.altitudeLabel,
+      bossName: boss ? this.balance.bossTitle : null,
       bossHpRatio: boss ? Math.max(0, boss.hp / boss.maxHp) : 0,
       bossPylonsLeft: pylonsLeft,
+      bossStatusHint,
       pulsesPerSec: Number(this.circuit.summary.estimatedPulsesPerSec.toFixed(1)),
       surgeChargePct: Math.min(100, Math.round((this.surgeCharge / this.surgeRequired) * 100)),
       routeTag: route.tag,
       solarFlareActive: this.solarFlareActive,
       shieldRebootReady: !this.run.shieldRebootUsed,
+      alertBanner: this.alertBanner,
     });
   }
 
   // ===========================================================================
-  // DUAL-LAYER RENDERING WITH DYNAMIC WEBGL2 POINT LIGHTS & HEX SHIELD LATTICE
+  // MASSIVE MULTI-LAYER PARALLAX + 2.5D WEBGL2 PBR + VOLUMETRIC PLUMES & VFX
   // ===========================================================================
 
   private render() {
     const dark = this.theme === 'dark';
     const shakeX = this.shakeTimer > 0 && !this.reducedFlash ? (Math.random() - 0.5) * this.shakeMag : 0;
     const shakeY = this.shakeTimer > 0 && !this.reducedFlash ? (Math.random() - 0.5) * this.shakeMag : 0;
+    const cx = this.width * 0.5;
+    const cy = this.height * 0.5;
+    const camZ = this.camZoom;
 
-    // 1. Background Orbital Photograph + Cirrus Parallax + Floating Orbital Drop Shadows
+    // World-to-screen transform helper honoring dynamic camera zoom (Launch settle / Boss pullback)
+    const tx = (wx: number) => cx + (wx - cx) * camZ + shakeX;
+    const ty = (wy: number) => cy + (wy - cy) * camZ + shakeY;
+
+    // 1. MULTI-LAYER DEEP ORBITAL PARALLAX + BIOME GRADE + SILHOUETTED MEGASTRUCTURES
     const bg = this.bgCtx;
     const bgImg = dark ? pbrRenderer.bgDarkImg : pbrRenderer.bgLightImg;
     if (bgImg && bgImg.complete && bgImg.naturalWidth > 0) {
-      const scale = Math.max(this.width / bgImg.naturalWidth, this.height / bgImg.naturalHeight);
+      const scale = Math.max(this.width / bgImg.naturalWidth, this.height / bgImg.naturalHeight) * 1.08;
       const dw = bgImg.naturalWidth * scale;
       const dh = bgImg.naturalHeight * scale;
       const ox = (this.width - dw) * 0.5;
-      const drift = Math.sin(this.simTime * 0.14) * 14;
+      const drift = Math.sin(this.simTime * 0.14) * 18;
       bg.drawImage(bgImg, ox, (this.height - dh) * 0.5 + drift, dw, dh);
     } else {
       bg.fillStyle = dark ? '#0B1324' : '#356EB2';
       bg.fillRect(0, 0, this.width, this.height);
     }
+
+    // 4-Biome Orbital Altitude Atmospheric Wash
+    const bGrad = bg.createLinearGradient(0, 0, 0, this.height);
+    bGrad.addColorStop(0, this.biome.washTop);
+    bGrad.addColorStop(1, this.biome.washBottom);
+    bg.fillStyle = bGrad;
+    bg.fillRect(0, 0, this.width, this.height);
+
+    // SILHOUETTED ORBITAL MEGASTRUCTURES FAR BELOW (Trusses, Rotating Solar Rings, Tether Cranes!)
+    bg.save();
+    const structCol = dark ? this.biome.trussColorDark : this.biome.trussColorLight;
+    for (const pr of this.parallaxProps) {
+      const mx = pr.x * this.width;
+      const my = pr.y * this.height;
+      bg.save();
+      bg.translate(mx, my);
+      bg.rotate(pr.rot);
+      bg.strokeStyle = structCol;
+      bg.fillStyle = structCol;
+      if (pr.kind === 'ring') {
+        bg.lineWidth = 10;
+        bg.beginPath();
+        bg.arc(0, 0, 118, 0, Math.PI * 2);
+        bg.stroke();
+        bg.lineWidth = 3;
+        bg.beginPath();
+        bg.arc(0, 0, 86, 0, Math.PI * 2);
+        bg.stroke();
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI * 2) / 6;
+          bg.beginPath();
+          bg.moveTo(Math.cos(a) * 40, Math.sin(a) * 40);
+          bg.lineTo(Math.cos(a) * 124, Math.sin(a) * 124);
+          bg.stroke();
+        }
+        // Tiny pulsing aerospace navigation strobe on the distant megastructure
+        const strobe = 0.25 + 0.55 * Math.max(0, Math.sin(this.simTime * 3.2));
+        bg.fillStyle = `rgba(245, 158, 11, ${strobe})`;
+        bg.beginPath();
+        bg.arc(118, 0, 3.2, 0, Math.PI * 2);
+        bg.fill();
+      } else if (pr.kind === 'truss') {
+        bg.lineWidth = 4;
+        bg.strokeRect(-26, -150, 52, 300);
+        for (let gy = -150; gy < 150; gy += 36) {
+          bg.beginPath();
+          bg.moveTo(-26, gy);
+          bg.lineTo(26, gy + 36);
+          bg.moveTo(26, gy);
+          bg.lineTo(-26, gy + 36);
+          bg.stroke();
+        }
+      } else {
+        // Tether dock arm silhouette
+        bg.fillRect(-16, -95, 32, 190);
+        bg.fillRect(-68, -24, 136, 18);
+        bg.fillRect(-52, 38, 104, 14);
+      }
+      bg.restore();
+    }
+    bg.restore();
 
     // Golden sunlit wash during Solar Flare event
     if (this.solarFlareActive) {
@@ -1706,66 +2481,86 @@ export class OrbitalCombatEngine {
       bg.fillRect(0, 0, this.width, this.height);
     }
 
+    // High-Altitude Cirrus Clouds + Orbital Speed Streaks (intense during Launch/Warp!)
     bg.save();
+    const streakBoost = this.phase === 'launch_intro' || this.phase === 'warp_out';
     for (let c = 0; c < 5; c++) {
-      const cx = ((c * 137 + this.simTime * (12 + c * 3)) % (this.width + 180)) - 90;
-      const cy = ((c * 193 + this.simTime * (48 + c * 11)) % (this.height + 220)) - 110;
-      const grad = bg.createRadialGradient(cx, cy, 8, cx, cy, 92);
-      grad.addColorStop(0, dark ? 'rgba(148, 197, 255, 0.055)' : 'rgba(255, 255, 255, 0.14)');
+      const cx2 = ((c * 137 + this.simTime * (12 + c * 3)) % (this.width + 180)) - 90;
+      const cy2 = ((c * 193 + this.simTime * (52 + c * 14) * (streakBoost ? 3.2 : 1)) % (this.height + 220)) - 110;
+      const grad = bg.createRadialGradient(cx2, cy2, 8, cx2, cy2, 92);
+      grad.addColorStop(0, dark ? 'rgba(148, 197, 255, 0.055)' : this.biome.hazeColor);
       grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
       bg.fillStyle = grad;
       bg.beginPath();
-      bg.ellipse(cx, cy, 92, 42, 0.3, 0, Math.PI * 2);
+      bg.ellipse(cx2, cy2, 92, 42, 0.3, 0, Math.PI * 2);
       bg.fill();
     }
+    const streakCount = streakBoost ? 24 : 10;
+    bg.strokeStyle = dark ? 'rgba(186, 230, 253, 0.22)' : 'rgba(255, 255, 255, 0.26)';
+    bg.lineWidth = streakBoost ? 2.0 : 1.1;
+    for (let s = 0; s < streakCount; s++) {
+      const sx = ((s * 73.1) % 1) * this.width;
+      const sy = ((s * 97 + this.simTime * (streakBoost ? 980 : 190 + (s % 4) * 55)) % (this.height + 120)) - 60;
+      const len = streakBoost ? 58 : 16 + (s % 3) * 8;
+      bg.beginPath();
+      bg.moveTo(sx, sy);
+      bg.lineTo(sx, sy + len);
+      bg.stroke();
+    }
+
+    // Floating Orbital Drop Shadows
     bg.fillStyle = dark ? 'rgba(0, 0, 0, 0.38)' : 'rgba(6, 26, 62, 0.24)';
     bg.beginPath();
-    bg.ellipse(this.px + 14, this.py + 22, 28, 20, this.bankAngle, 0, Math.PI * 2);
+    bg.ellipse(tx(this.px) + 14, ty(this.py) + 22, 28 * camZ, 20 * camZ, this.bankAngle, 0, Math.PI * 2);
     bg.fill();
     for (const e of this.enemies) {
       if (!e.active) continue;
       bg.beginPath();
-      bg.ellipse(e.x + 12, e.y + 18, e.radius * 0.92, e.radius * 0.72, 0, 0, Math.PI * 2);
+      bg.ellipse(tx(e.x) + 12, ty(e.y) + 18, e.radius * 0.92 * camZ, e.radius * 0.72 * camZ, 0, 0, Math.PI * 2);
       bg.fill();
     }
     bg.restore();
 
-    // 2. WebGL2 PBR Normal-Mapped 2.5D Sprites + 3 LIVE DYNAMIC POINT LIGHTS!
+    // 2. WEBGL2 PBR NORMAL-MAPPED 2.5D SPRITES + 3 LIVE DYNAMIC POINT LIGHTS + 2.5D BANK ROLL!
     const useGL = pbrRenderer.isWebGL;
     if (useGL) {
       const dynLights: DynamicPointLight[] = this.lightPulses.slice(0, 3).map((lp) => ({
-        x: (lp.x + shakeX) * this.dpr,
-        y: (lp.y + shakeY) * this.dpr,
-        radius: lp.radius * this.dpr,
+        x: tx(lp.x) * this.dpr,
+        y: ty(lp.y) * this.dpr,
+        radius: lp.radius * camZ * this.dpr,
         r: lp.r,
         g: lp.g,
         b: lp.b,
-        intensity: Math.max(0, lp.ttl / lp.maxTtl) * 1.4,
+        intensity: Math.max(0, lp.ttl / lp.maxTtl) * 1.45,
       }));
       pbrRenderer.beginFrame(this.glCanvas.width, this.glCanvas.height, dark, dynLights);
     }
 
     const drawSpr = (
       key: string,
-      x: number,
-      y: number,
+      wx: number,
+      wy: number,
       w: number,
       h: number,
       rot: number,
-      opts: { flash?: number; heatGlow?: number; alpha?: number; tintR?: number; tintG?: number; tintB?: number } = {}
+      opts: { bankRoll?: number; flash?: number; heatGlow?: number; alpha?: number; tintR?: number; tintG?: number; tintB?: number } = {}
     ) => {
+      const sx = tx(wx);
+      const sy = ty(wy);
+      const sw = w * camZ;
+      const sh = h * camZ;
       if (useGL) {
         pbrRenderer.drawSpriteWebGL({
           key,
-          x: (x + shakeX) * this.dpr,
-          y: (y + shakeY) * this.dpr,
-          w: w * this.dpr,
-          h: h * this.dpr,
+          x: sx * this.dpr,
+          y: sy * this.dpr,
+          w: sw * this.dpr,
+          h: sh * this.dpr,
           rot,
           ...opts,
         });
       } else {
-        pbrRenderer.drawSprite2D(this.fxCtx, { key, x: x + shakeX, y: y + shakeY, w, h, rot, ...opts });
+        pbrRenderer.drawSprite2D(this.fxCtx, { key, x: sx, y: sy, w: sw, h: sh, rot, ...opts });
       }
     };
 
@@ -1774,14 +2569,13 @@ export class OrbitalCombatEngine {
     }
 
     for (const e of this.enemies) {
-      const sz = e.radius * 2.45;
+      const sz = e.radius * (e.kind === 'boss_zenith_ring' ? 2.55 : 2.45);
       const tint = e.chillTimer > 0 ? { tintR: 0.72, tintG: 0.94, tintB: 1.15 } : {};
       drawSpr(e.spriteKey, e.x, e.y, sz, sz, e.rot, {
         flash: e.flash,
-        heatGlow: e.isBoss ? 0.25 + 0.15 * Math.sin(this.simTime * 5) : 0,
+        heatGlow: e.isBoss ? 0.25 + 0.16 * Math.sin(this.simTime * 5) : e.isFragment ? 0.5 : 0,
         ...tint,
       });
-      // Draw destructible Boss Pylon turrets mounted around the Boss rim!
       if (e.pylons) {
         for (const py of e.pylons) {
           if (!py.active) continue;
@@ -1793,11 +2587,23 @@ export class OrbitalCombatEngine {
       }
     }
 
+    // Shuddering Boss Frame during 1.45s Multi-Stage Chain Detonation!
+    if (this.bossChain && this.bossChain.active) {
+      const bc = this.bossChain;
+      const jx = (Math.random() - 0.5) * 10;
+      const jy = (Math.random() - 0.5) * 10;
+      const pulseFlash = 0.35 + 0.65 * Math.abs(Math.sin(bc.timer * 24));
+      drawSpr(bc.spriteKey, bc.x + jx, bc.y + jy, bc.radius * 2.5, bc.radius * 2.5, bc.rot + bc.timer * 0.8, {
+        flash: pulseFlash,
+        heatGlow: 1.0,
+        alpha: Math.max(0.25, 1 - (bc.timer / bc.duration) * 0.55),
+      });
+    }
+
     for (const sat of this.escorts) {
       drawSpr('pod_escort_sat', sat.x, sat.y, 32, 32, sat.angle + Math.PI * 0.5);
     }
 
-    // Mounted Wing Pods with live Gimbal Aiming + Recoil Kickback!
     const ship = SHIPS_BY_ID[this.run.shipId] || SHIPS_BY_ID.delta_interceptor;
     const cosB = Math.cos(this.bankAngle);
     const sinB = Math.sin(this.bankAngle);
@@ -1805,24 +2611,80 @@ export class OrbitalCombatEngine {
       const recoilY = pod.oy + pod.recoil;
       const wx = this.px + pod.ox * cosB - recoilY * sinB;
       const wy = this.py + pod.ox * sinB + recoilY * cosB;
-      drawSpr(pod.spriteKey, wx, wy, 30, 30, pod.aimRot);
+      drawSpr(pod.spriteKey, wx, wy, 30, 30, pod.aimRot, {
+        flash: pod.chargeGlow * 0.6,
+        heatGlow: pod.chargeGlow * 0.7,
+      });
     }
 
     const heatNorm = this.circuit.heatLevel / 100;
     const invulnAlpha = this.invulnTimer > 0 ? 0.65 + 0.35 * Math.sin(this.simTime * 28) : 1.0;
-    drawSpr(ship.spriteKey, this.px, this.py, 76, 76, this.bankAngle, {
+    drawSpr(ship.spriteKey, this.px, this.py, 78, 78, this.bankAngle, {
+      bankRoll: this.bankRoll,
       flash: this.playerFlash,
       heatGlow: this.circuit.inRedline ? 0.65 + 0.25 * Math.sin(this.simTime * 14) : heatNorm > 0.5 ? (heatNorm - 0.5) * 1.1 : 0,
       alpha: invulnAlpha,
     });
 
-    // 3. Top VFX Layer (Additive Beams, Boss Telegraphs, Hex Shield Impact, Projectiles, Ticks)
+    // 3. TOP VFX LAYER (Volumetric Thrusters, Shockwaves, Meteor Lanes, Chevrons, Beams, Projectiles)
     const fx = this.fxCtx;
     fx.clearRect(0, 0, this.width, this.height);
     fx.save();
-    fx.translate(shakeX, shakeY);
+    fx.translate(cx + shakeX, cy + shakeY);
+    fx.scale(camZ, camZ);
+    fx.translate(-cx, -cy);
 
-    // Thermal Overdrive Redline Aura when heat is in the 70%-95% Sweet Spot!
+    // CONTINUOUS VOLUMETRIC MULTI-NOZZLE PLASMA THRUSTER PLUMES!
+    const nozzles = SHIP_NOZZLES[ship.id] || SHIP_NOZZLES.delta_interceptor;
+    fx.save();
+    fx.globalCompositeOperation = 'lighter';
+    for (const nz of nozzles) {
+      const flicker = 0.86 + Math.sin(this.simTime * 54 + nz.ox) * 0.14;
+      const plumeLen = (24 + this.thrustPower * 18) * flicker;
+      const nx = this.px + nz.ox * cosB - nz.oy * sinB;
+      const ny = this.py + nz.ox * sinB + nz.oy * cosB;
+      fx.save();
+      fx.translate(nx, ny);
+      fx.rotate(this.bankAngle);
+      const grad = fx.createLinearGradient(0, 0, 0, plumeLen);
+      if (this.surgeFlareTimer > 0 || this.phase === 'warp_out') {
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+        grad.addColorStop(0.32, 'rgba(250, 204, 21, 0.85)');
+        grad.addColorStop(0.7, 'rgba(56, 189, 248, 0.55)');
+        grad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+      } else {
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+        grad.addColorStop(0.35, 'rgba(125, 211, 252, 0.78)');
+        grad.addColorStop(0.75, 'rgba(14, 165, 233, 0.35)');
+        grad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+      }
+      fx.fillStyle = grad;
+      fx.beginPath();
+      fx.moveTo(-nz.width * 0.55, -2);
+      fx.quadraticCurveTo(0, plumeLen * 1.18, nz.width * 0.55, -2);
+      fx.closePath();
+      fx.fill();
+      fx.restore();
+    }
+    fx.restore();
+
+    // METEOR CORRIDOR WARNING LANES
+    for (const lane of this.meteorLanes) {
+      const p = 1 - lane.ttl / lane.maxTtl;
+      fx.save();
+      fx.fillStyle = `rgba(239, 68, 68, ${0.1 + p * 0.16})`;
+      fx.fillRect(lane.x - lane.width * 0.5, 0, lane.width, this.height);
+      fx.strokeStyle = `rgba(251, 146, 60, ${0.45 + Math.sin(this.simTime * 28) * 0.35})`;
+      fx.lineWidth = 2;
+      fx.setLineDash([12, 8]);
+      fx.beginPath();
+      fx.moveTo(lane.x, 0);
+      fx.lineTo(lane.x, this.height);
+      fx.stroke();
+      fx.restore();
+    }
+
+    // Thermal Overdrive Redline Aura
     if (this.circuit.inRedline) {
       fx.save();
       fx.strokeStyle = 'rgba(255, 107, 38, 0.55)';
@@ -1834,7 +2696,7 @@ export class OrbitalCombatEngine {
       fx.restore();
     }
 
-    // Directional Hexagonal Sapphire Shield Impact Flash!
+    // Directional Hexagonal Sapphire Shield Impact Flash
     if (this.shield > 0) {
       const sRatio = this.shield / Math.max(1, this.maxShield);
       fx.strokeStyle = `rgba(56, 189, 248, ${0.18 + sRatio * 0.28})`;
@@ -1850,7 +2712,6 @@ export class OrbitalCombatEngine {
       fx.beginPath();
       fx.arc(this.px, this.py, 42, this.shieldImpactAngle - 0.85, this.shieldImpactAngle + 0.85);
       fx.stroke();
-      // Hex lattice accent arcs at impact zone
       fx.strokeStyle = `rgba(224, 242, 254, ${this.shieldImpactTimer * 0.9})`;
       fx.lineWidth = 2;
       fx.beginPath();
@@ -1859,7 +2720,21 @@ export class OrbitalCombatEngine {
       fx.restore();
     }
 
-    // Boss Telegraphed Targeting Lasers!
+    // Expanding Shockwave Rings
+    for (const sw of this.shockwaves) {
+      const a = Math.max(0, sw.ttl / sw.maxTtl);
+      fx.save();
+      fx.globalCompositeOperation = 'lighter';
+      fx.strokeStyle = sw.color;
+      fx.globalAlpha = a * 0.88;
+      fx.lineWidth = sw.lineW * a;
+      fx.beginPath();
+      fx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+      fx.stroke();
+      fx.restore();
+    }
+
+    // Boss Telegraphed Targeting Lasers
     for (const tg of this.telegraphs) {
       const ex = tg.x1 + Math.cos(tg.angle) * 760;
       const ey = tg.y1 + Math.sin(tg.angle) * 760;
@@ -1888,15 +2763,35 @@ export class OrbitalCombatEngine {
       fx.restore();
     }
 
-    // Enemy & Boss Pylon mini health bars
+    // Enemy, Boss Pylon & Zenith Shutter Readability Indicators
     for (const e of this.enemies) {
+      if (e.kind === 'boss_zenith_ring') {
+        fx.save();
+        fx.strokeStyle = e.shutterOpen ? 'rgba(56, 189, 248, 0.85)' : 'rgba(148, 163, 184, 0.55)';
+        fx.lineWidth = e.shutterOpen ? 3.5 : 2;
+        if (!e.shutterOpen) fx.setLineDash([6, 4]);
+        fx.beginPath();
+        fx.arc(e.x, e.y, 34 + (e.shutterOpen ? Math.sin(this.simTime * 10) * 3 : 0), 0, Math.PI * 2);
+        fx.stroke();
+        fx.restore();
+      }
       if (e.pylons) {
         for (const py of e.pylons) {
-          if (!py.active || py.hp >= py.maxHp) continue;
-          fx.fillStyle = 'rgba(8, 15, 28, 0.85)';
-          fx.fillRect(py.x - 14, py.y - 22, 28, 4);
-          fx.fillStyle = '#FACC15';
-          fx.fillRect(py.x - 14, py.y - 22, 28 * Math.max(0, py.hp / py.maxHp), 4);
+          if (!py.active) continue;
+          // Crisp pulsing cyan target reticle on destructible weak-point pylons (opengame-depth readability!)
+          fx.save();
+          fx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+          fx.lineWidth = 1.6;
+          fx.beginPath();
+          fx.arc(py.x, py.y, 19 + Math.sin(this.simTime * 8) * 1.5, 0, Math.PI * 2);
+          fx.stroke();
+          fx.restore();
+          if (py.hp < py.maxHp) {
+            fx.fillStyle = 'rgba(8, 15, 28, 0.85)';
+            fx.fillRect(py.x - 14, py.y - 24, 28, 4);
+            fx.fillStyle = '#FACC15';
+            fx.fillRect(py.x - 14, py.y - 24, 28 * Math.max(0, py.hp / py.maxHp), 4);
+          }
         }
       }
       if (e.isBoss || e.hp >= e.maxHp) continue;
@@ -1905,7 +2800,7 @@ export class OrbitalCombatEngine {
       const by = e.y - e.radius - 10;
       fx.fillStyle = 'rgba(15, 23, 42, 0.72)';
       fx.fillRect(bx, by, bw, 4);
-      fx.fillStyle = '#EA580C';
+      fx.fillStyle = e.kind === 'freighter' ? '#FACC15' : '#EA580C';
       fx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 4);
     }
 
@@ -1951,13 +2846,13 @@ export class OrbitalCombatEngine {
         fx.translate(p.x, p.y);
         fx.rotate(ang);
         if (p.style === 'rail') {
-          const len = p.isMega ? 38 : 24;
+          const len = p.isMega ? 40 : 24;
           const grad = fx.createLinearGradient(-len, 0, 6, 0);
           grad.addColorStop(0, 'rgba(56, 189, 248, 0)');
           grad.addColorStop(0.6, p.isMega ? '#F59E0B' : '#38BDF8');
           grad.addColorStop(1, '#FFFFFF');
           fx.strokeStyle = grad;
-          fx.lineWidth = p.isMega ? 5.5 : 3.2;
+          fx.lineWidth = p.isMega ? 5.8 : 3.2;
           fx.lineCap = 'round';
           fx.beginPath();
           fx.moveTo(-len, 0);
@@ -2030,6 +2925,18 @@ export class OrbitalCombatEngine {
 
     fx.restore();
 
+    // SCREEN-SPACE RADAR INCOMING CHEVRONS (unscaled by camera zoom!)
+    for (const ch of this.chevrons) {
+      const blink = 0.45 + 0.55 * Math.abs(Math.sin(this.simTime * 18));
+      fx.save();
+      fx.globalAlpha = Math.min(1, ch.ttl * 2) * blink;
+      fx.fillStyle = ch.color;
+      fx.font = '800 13px "JetBrains Mono", monospace';
+      fx.textAlign = 'center';
+      fx.fillText(ch.side === 'left' ? '▶▶' : ch.side === 'right' ? '◀◀' : '▼▼', ch.x, ch.y);
+      fx.restore();
+    }
+
     if (this.miniCircuitCanvas) {
       this.renderMiniCircuitStrip(this.miniCircuitCanvas, dark);
     }
@@ -2048,7 +2955,7 @@ export class OrbitalCombatEngine {
     const oy = (h - cell * ship.gridRows) * 0.5;
 
     for (const slot of ship.layout) {
-      if (slot.kind === 'blocked') continue;
+      if (this.circuit.getSlotKind(slot.x, slot.y) === 'blocked') continue;
       const sx = ox + slot.x * cell + 1;
       const sy = oy + slot.y * cell + 1;
       const chip = this.circuit.getChipAt(slot.x, slot.y);
