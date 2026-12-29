@@ -16,7 +16,7 @@ import { BOSS_RELICS_BY_ID, ORBIT_ROUTES, SHIPS_BY_ID, getWaveBalanceProfile } f
 import { CircuitSimulator, getWorldOutPorts } from '../engine/circuitEngine';
 import { foleyAudio } from '../services/audioEngine';
 import { nativeBridge } from '../services/nativeBridge';
-import type { ActiveRunState, Direction, ItemDef, OrbitRouteId, PlacedChip, TechBonuses } from '../types';
+import type { ActiveRunState, Direction, ItemDef, OrbitRouteId, PlacedChip, SynergyTag, TechBonuses } from '../types';
 
 const DIR_DX = [0, 1, 0, -1];
 const DIR_DY = [-1, 0, 1, 0];
@@ -90,9 +90,12 @@ export class CircuitBayController {
   private onRerollDraft: () => void;
   private onBuyOffer: (index: number) => void;
   private onToast: (msg: string) => void;
+  private showGuide: boolean;
+  private onDismissGuide?: () => void;
 
   private selectedCell: { x: number; y: number } | null = null;
   private selectedCargoIdx: number | null = null;
+  private inspectMode = false;
   private lastSnappedCell: string | null = null;
   private dealAnimGen = 1;
   private drag: DragState | null = null;
@@ -100,10 +103,12 @@ export class CircuitBayController {
   private lastTs = 0;
   private simSec = 0;
   private traceCanvas: HTMLCanvasElement | null = null;
+  private miniTestCanvas: HTMLCanvasElement | null = null;
   private gridEl: HTMLElement | null = null;
 
   private sparks: PcbSpark[] = [];
   private fusionRings: FusionRingEffect[] = [];
+  private miniShots: Array<{ x: number; y: number; vy: number; color: string; beam?: boolean; ttl: number }> = [];
 
   private boundPtrMove: (e: PointerEvent) => void;
   private boundPtrUp: (e: PointerEvent) => void;
@@ -113,6 +118,8 @@ export class CircuitBayController {
     run: ActiveRunState;
     hangarReactorLevel: number;
     techBonuses?: TechBonuses;
+    showGuide?: boolean;
+    onDismissGuide?: () => void;
     onRunChanged: () => void;
     onLaunchWave: () => void;
     onRequestExtraDraftAd: () => Promise<string | null>;
@@ -123,6 +130,8 @@ export class CircuitBayController {
     this.host = opts.host;
     this.run = opts.run;
     this.tech = opts.techBonuses;
+    this.showGuide = Boolean(opts.showGuide);
+    this.onDismissGuide = opts.onDismissGuide;
     this.onRunChanged = opts.onRunChanged;
     this.onLaunchWave = opts.onLaunchWave;
     this.onRequestExtraDraftAd = opts.onRequestExtraDraftAd;
@@ -225,7 +234,23 @@ export class CircuitBayController {
       const dt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
       this.lastTs = ts;
       this.simSec += dt;
-      this.sim.step(dt, this.simSec, true);
+      const stepRes = this.sim.step(dt, this.simSec, true);
+
+      // Feed live weapon fires straight into the Mini Live Weapon Test Canvas!
+      for (const ev of stepRes.weaponFires) {
+        if (this.miniShots.length < 28) {
+          const sx = 32 + (ev.chip.x - 2) * 8;
+          const isBeam = ev.item.weaponType === 'solar_mirror' || ev.item.weaponType === 'arc_emitter';
+          const color = ev.isMega ? '#F59E0B' : ev.isCryo ? '#22D3EE' : isBeam ? '#FDE047' : '#38BDF8';
+          this.miniShots.push({ x: sx, y: 29, vy: isBeam ? 0 : -115, color, beam: isBeam, ttl: isBeam ? 0.16 : 0.32 });
+        }
+      }
+      for (let i = this.miniShots.length - 1; i >= 0; i--) {
+        const ms = this.miniShots[i];
+        ms.ttl -= dt;
+        ms.y += ms.vy * dt;
+        if (ms.ttl <= 0 || ms.y < -4) this.miniShots.splice(i, 1);
+      }
 
       for (let i = this.sparks.length - 1; i >= 0; i--) {
         const sp = this.sparks[i];
@@ -242,9 +267,63 @@ export class CircuitBayController {
       }
 
       this.drawTraceCanvas();
+      this.drawMiniTestCanvas();
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);
+  }
+
+  private drawMiniTestCanvas() {
+    const cv = this.miniTestCanvas;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const w = cv.width;
+    const h = cv.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle orbital grid backdrop
+    ctx.fillStyle = '#081224';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 0);
+    ctx.lineTo(w * 0.5, h);
+    ctx.stroke();
+
+    // Live weapon test fire synchronized with real PCB pulses!
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const ms of this.miniShots) {
+      ctx.strokeStyle = ms.color;
+      if (ms.beam) {
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(ms.x, 30);
+        ctx.lineTo(ms.x + (Math.random() - 0.5) * 4, 2);
+        ctx.stroke();
+      } else {
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(ms.x, ms.y);
+        ctx.lineTo(ms.x, ms.y + 6);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // Crisp ceramic delta spacecraft silhouette at base of test bay
+    ctx.fillStyle = '#E2E8F0';
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 25);
+    ctx.lineTo(w * 0.5 + 10, 35);
+    ctx.lineTo(w * 0.5, 32);
+    ctx.lineTo(w * 0.5 - 10, 35);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#38BDF8';
+    ctx.fillRect(w * 0.5 - 2, 33, 4, 3);
   }
 
   private beginDrag(
@@ -377,12 +456,14 @@ export class CircuitBayController {
 
     ctx.save();
 
-    // 1. Sleek Dual-Rail Gold PCB Traces between linked adjacent nodes
+    // 1. Sleek Dual-Rail Gold PCB Traces (or INSPECT Signal-Flow Heat Map showing live power multipliers!)
+    const fluxMap = this.sim.summary.nodeFluxMap;
     for (const chip of this.run.placedChips) {
       const def = ITEMS_BY_ID[chip.itemId];
       if (!def) continue;
       const sx = (chip.x + 0.5) * cellW;
       const sy = (chip.y + 0.5) * cellH;
+      const flux = fluxMap.get(chip.uid) || 1.0;
       for (const dir of getWorldOutPorts(def, chip.rot)) {
         const tx = chip.x + DIR_DX[dir];
         const ty = chip.y + DIR_DY[dir];
@@ -390,31 +471,59 @@ export class CircuitBayController {
         const ex = (tx + 0.5) * cellW;
         const ey = (ty + 0.5) * cellH;
 
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
-        ctx.lineWidth = 7.5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(ex, ey);
-        ctx.stroke();
+        if (this.inspectMode) {
+          const heavy = flux >= 3.5;
+          const mid = flux >= 1.8;
+          ctx.strokeStyle = heavy ? 'rgba(255,255,255,0.45)' : mid ? 'rgba(249,115,22,0.45)' : 'rgba(250,204,21,0.34)';
+          ctx.lineWidth = Math.min(13, 5.5 + flux * 1.9);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(253, 224, 71, 0.92)';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(ex, ey);
-        ctx.stroke();
+          ctx.strokeStyle = heavy ? '#FFFFFF' : mid ? '#FB923C' : '#FDE047';
+          ctx.lineWidth = Math.min(5.5, 2.2 + flux * 0.75);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
 
-        const mx = (sx + ex) * 0.5;
-        const my = (sy + ey) * 0.5;
-        const ang = Math.atan2(ey - sy, ex - sx);
-        ctx.fillStyle = '#FEF08A';
-        ctx.beginPath();
-        ctx.moveTo(mx + Math.cos(ang) * 5.2, my + Math.sin(ang) * 5.2);
-        ctx.lineTo(mx + Math.cos(ang + 2.35) * 4.2, my + Math.sin(ang + 2.35) * 4.2);
-        ctx.lineTo(mx + Math.cos(ang - 2.35) * 4.2, my + Math.sin(ang - 2.35) * 4.2);
-        ctx.closePath();
-        ctx.fill();
+          const mx = (sx + ex) * 0.5;
+          const my = (sy + ey) * 0.5;
+          ctx.fillStyle = '#09111F';
+          ctx.fillRect(mx - 13, my - 6, 26, 12);
+          ctx.font = '800 8px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = heavy ? '#FFFFFF' : mid ? '#FDBA74' : '#FDE047';
+          ctx.fillText(`${flux.toFixed(1)}x`, mx, my + 3);
+        } else {
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+          ctx.lineWidth = 7.5;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.92)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          const mx = (sx + ex) * 0.5;
+          const my = (sy + ey) * 0.5;
+          const ang = Math.atan2(ey - sy, ex - sx);
+          ctx.fillStyle = '#FEF08A';
+          ctx.beginPath();
+          ctx.moveTo(mx + Math.cos(ang) * 5.2, my + Math.sin(ang) * 5.2);
+          ctx.lineTo(mx + Math.cos(ang + 2.35) * 4.2, my + Math.sin(ang + 2.35) * 4.2);
+          ctx.lineTo(mx + Math.cos(ang - 2.35) * 4.2, my + Math.sin(ang - 2.35) * 4.2);
+          ctx.closePath();
+          ctx.fill();
+        }
       }
     }
 
@@ -645,6 +754,10 @@ export class CircuitBayController {
         this.selectedCargoIdx = null;
         this.selectedCell = { x, y };
         this.lastSnappedCell = `${x},${y}`;
+        if (this.showGuide) {
+          this.showGuide = false;
+          this.onDismissGuide?.();
+        }
         this.spawnPinWeldSparks(x, y, 14, '#FACC15');
         foleyAudio.playChipSnap();
         nativeBridge.haptic('light');
@@ -742,6 +855,44 @@ export class CircuitBayController {
     `;
   }
 
+  private openSynergyModal(tag: SynergyTag) {
+    const info = SYNERGY_INFO[tag];
+    if (!info) return;
+    const count = this.sim.summary.synergyCounts[tag] || 0;
+    const backdrop = document.createElement('div');
+    backdrop.className = 'f7-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="f7-modal-card hw-panel">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <span class="tag-pill" style="background:${info.color};font-size:10px;padding:3px 7px;">${info.shortCode} • ${info.tag.toUpperCase()}</span>
+          <span style="font-family:var(--font-mono);font-size:11px;font-weight:800;">INSTALLED: ${count}</span>
+        </div>
+        <p class="justified-copy" style="font-size:11.5px;margin-bottom:10px;">${info.description}</p>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;">
+          ${info.tiers
+            .map((t, i) => {
+              const active = count >= t.count;
+              return `
+              <div style="padding:7px 9px;border-radius:6px;border:1.5px solid ${active ? info.color : 'var(--border-subtle)'};background:${active ? 'rgba(245,158,11,0.12)' : 'var(--bg-recess)'};opacity:${active ? 1 : 0.65};">
+                <div style="font-family:var(--font-mono);font-size:9.5px;font-weight:800;color:${active ? 'var(--accent-orange)' : 'var(--ink-muted)'};">
+                  TIER ${i + 1} (${t.count} PCS) ${active ? '• ACTIVE ★' : ''}
+                </div>
+                <div style="font-size:11px;font-weight:600;margin-top:2px;">${t.summary}</div>
+              </div>
+            `;
+            })
+            .join('')}
+        </div>
+        <button class="hw-btn primary" id="syn-close" style="width:100%;">CLOSE</button>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+    (backdrop.querySelector('#syn-close') as HTMLButtonElement).onclick = () => backdrop.remove();
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop) backdrop.remove();
+    };
+  }
+
   private render(triggerDealAnim = false) {
     if (triggerDealAnim) this.dealAnimGen++;
     const ship = SHIPS_BY_ID[this.run.shipId] || SHIPS_BY_ID.delta_interceptor;
@@ -769,29 +920,33 @@ export class CircuitBayController {
 
     this.host.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:5px;height:100%;min-height:0;">
-        <!-- TOP HEADER WITH LIVE SIMULATED DPS + WEAPONS ONLINE + THERMAL -->
-        <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-          <div>
-            <div class="hw-kicker">AVIONICS BAY // WAVE ${this.run.wave}${labCharges > 0 ? ` • <span style="color:#a855f7;">LAB LV+1 READY (${labCharges})</span>` : ''}</div>
-            <div style="font-size:11px;font-weight:800;display:flex;gap:8px;font-family:var(--font-mono);flex-wrap:wrap;">
+        <!-- TOP HEADER WITH LIVE SIMULATED DPS + MINI WEAPON TEST + INSPECT TOGGLE -->
+        <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+          <div style="min-width:0;flex:1;">
+            <div class="hw-kicker">AVIONICS BAY // WAVE ${this.run.wave}${labCharges > 0 ? ` • <span style="color:#a855f7;">LAB LV+1 (${labCharges})</span>` : ''}</div>
+            <div style="font-size:10.5px;font-weight:800;display:flex;gap:7px;font-family:var(--font-mono);flex-wrap:wrap;">
               <span>WPN <strong style="color:${sum.connectedWeaponCount === sum.totalWeaponCount ? '#16a34a' : '#dc2626'}">${sum.connectedWeaponCount}/${sum.totalWeaponCount}</strong></span>
               <span>DPS <strong style="color:var(--accent-cobalt);">${sum.estimatedDps}</strong></span>
               <span>HEAT <strong style="color:${heatColor}">${sum.netHeatPerSec >= 0 ? '+' : ''}${sum.netHeatPerSec}</strong></span>
             </div>
           </div>
+          <canvas id="cb-mini-test" width="64" height="38" class="mini-weapon-test-cv" title="Live Circuit Firing Preview"></canvas>
+          <button class="hw-btn sm ${this.inspectMode ? 'primary' : ''}" id="cb-inspect" title="Signal-Flow & Thermal Heat Map" style="min-height:30px;padding:0 6px;font-size:9px;">
+            ${this.inspectMode ? 'HEAT✓' : 'INSPECT'}
+          </button>
           <div class="currency-pill">
             <img src="./assets/sprites/pickup_titanium.png" alt="Scrap" />
             <span>${this.run.scrap}</span>
           </div>
         </div>
 
-        <!-- SYNERGY & BOSS RELICS STRIP -->
+        <!-- CLICKABLE SYNERGY BREAKDOWN PILLS & BOSS RELICS STRIP -->
         <div style="display:flex;gap:4px;flex-wrap:wrap;padding:0 2px;align-items:center;">
           ${sum.activeSynergies
             .slice(0, 5)
             .map((syn) => {
               const info = SYNERGY_INFO[syn.tag];
-              return `<span class="tag-pill" style="background:${info.color};opacity:${syn.tier > 0 ? 1 : 0.65};">${info.shortCode} ${syn.count}${syn.tier > 0 ? ` ★${syn.tier}` : ''}</span>`;
+              return `<button class="tag-pill tag-pill-btn" data-syn-tag="${syn.tag}" title="Tap for ${syn.tag} synergy tiers" style="background:${info.color};opacity:${syn.tier > 0 ? 1 : 0.72};">${info.shortCode} ${syn.count}${syn.tier > 0 ? ` ★${syn.tier}` : ''}</button>`;
             })
             .join('')}
           ${(this.run.bossRelicIds || [])
@@ -839,12 +994,18 @@ export class CircuitBayController {
                         : '';
                     const lvBadge = (chip.level || 1) > 1 ? `<span class="lv-badge">L${chip.level}</span>` : '';
                     const noPwrBadge = isUnpowered ? `<span class="nopwr-led">NO PWR</span>` : '';
+                    const heatVal = def.stats.heatDelta || 0;
+                    const inspectBadge =
+                      this.inspectMode && heatVal !== 0
+                        ? `<span class="inspect-heat-tag ${heatVal > 0 ? 'hot' : 'cool'}">${heatVal > 0 ? `+${heatVal}H` : `${heatVal}C`}</span>`
+                        : '';
                     const synColor = SYNERGY_INFO[def.tags[0]]?.color || '#38bdf8';
                     inner = `
                       <div class="chip-art-icon" style="background-position:${chipAtlasBgPos(def.iconIndex)};border-top:2px solid ${synColor};"></div>
                       ${pips}
                       ${capBadge}
                       ${lvBadge}
+                      ${inspectBadge}
                       ${noPwrBadge}
                     `;
                   } else if (effKind === 'reactor_bay') {
@@ -892,6 +1053,20 @@ export class CircuitBayController {
             }
           </div>
         </div>
+
+        <!-- GUIDED 10-SECOND CIRCUIT MICRO-TUTORIAL (FIRST RUN ONLY) -->
+        ${
+          this.showGuide && this.run.cargoChips.length > 0
+            ? `
+          <div class="guided-circuit-banner">
+            <div style="flex:1;min-width:0;">
+              <strong>QUICK CIRCUIT GUIDE:</strong> Drag or tap <strong>[LG-17 Capacitor]</strong> in Cargo Bay onto any socket to store 3 pulses for a <strong>Mega-Discharge</strong>!
+            </div>
+            <button class="hw-btn sm" id="cb-dismiss-guide" style="flex-shrink:0;">GOT IT</button>
+          </div>
+        `
+            : ''
+        }
 
         <!-- CARGO BAY + FOUNDRY BENCH + VISUAL ORBITAL TRAJECTORY MAP -->
         <div class="screen-scroll" style="display:flex;flex-direction:column;gap:5px;">
@@ -1008,6 +1183,33 @@ export class CircuitBayController {
 
     this.gridEl = this.host.querySelector('#cb-grid');
     this.traceCanvas = this.host.querySelector('#cb-trace-cv');
+    this.miniTestCanvas = this.host.querySelector('#cb-mini-test');
+
+    const inspBtn = this.host.querySelector('#cb-inspect') as HTMLButtonElement | null;
+    if (inspBtn) {
+      inspBtn.onclick = () => {
+        this.inspectMode = !this.inspectMode;
+        foleyAudio.playSwitchClick(this.inspectMode);
+        this.render(false);
+      };
+    }
+
+    const dismissGuideBtn = this.host.querySelector('#cb-dismiss-guide') as HTMLButtonElement | null;
+    if (dismissGuideBtn) {
+      dismissGuideBtn.onclick = () => {
+        this.showGuide = false;
+        this.onDismissGuide?.();
+        foleyAudio.playSwitchClick(false);
+        this.render(false);
+      };
+    }
+
+    this.host.querySelectorAll<HTMLElement>('[data-syn-tag]').forEach((btn) => {
+      btn.onclick = () => {
+        foleyAudio.playSwitchClick(false);
+        this.openSynergyModal(btn.dataset.synTag as SynergyTag);
+      };
+    });
 
     this.host.querySelectorAll<HTMLElement>('.circuit-cell').forEach((cell) => {
       const x = Number(cell.dataset.x);

@@ -5,7 +5,9 @@
 
 import type {
   AchievementDef,
+  ActiveBountyState,
   BossRelicDef,
+  BountyDef,
   GridSlotDef,
   OrbitRouteDef,
   OrbitRouteId,
@@ -733,4 +735,45 @@ export function getWaveBalanceProfile(wave: number): WaveBalanceProfile {
     bossPylonHpRatio,
     isMiniBoss,
   };
+}
+
+// ==============================================================================
+// ORBITAL BOUNTIES (3 ROTATING DAILY CONTRACTS FOR LONG-TERM REPLAYABILITY)
+// ==============================================================================
+
+export const ORBITAL_BOUNTY_POOL: readonly BountyDef[] = [
+  { id: 'bnt_waves_3', code: 'CT-01', title: 'Clear 3 Escalating Orbital Waves', metric: 'wavesCleared', target: 3, rewardTitanium: 75 },
+  { id: 'bnt_mega_10', code: 'CT-02', title: 'Trigger 10 Capacitor Mega-Discharges', metric: 'megaDischarges', target: 10, rewardTitanium: 95 },
+  { id: 'bnt_ast_20', code: 'CT-03', title: 'Shatter 20 Iron-Nickel Asteroids', metric: 'asteroidsShattered', target: 20, rewardTitanium: 80 },
+  { id: 'bnt_boss_1', code: 'CT-04', title: 'Dismantle 1 Mini-Boss or Station Boss', metric: 'bossesDestroyed', target: 1, rewardTitanium: 115 },
+  { id: 'bnt_rings_2', code: 'CT-05', title: 'Fly Through 2 Golden Boost Rings', metric: 'boostRingsPassed', target: 2, rewardTitanium: 90 },
+  { id: 'bnt_enemies_45', code: 'CT-06', title: 'Decommission 45 Rogue Drones & Probes', metric: 'enemiesDestroyed', target: 45, rewardTitanium: 85 },
+  { id: 'bnt_waves_6', code: 'CT-07', title: 'Clear 6 Orbital Combat Waves', metric: 'wavesCleared', target: 6, rewardTitanium: 130 },
+  { id: 'bnt_mega_24', code: 'CT-08', title: 'Unleash 24 High-Voltage Mega Pulses', metric: 'megaDischarges', target: 24, rewardTitanium: 140 },
+  { id: 'bnt_ast_40', code: 'CT-09', title: 'Shatter 40 Tumbling Belt Asteroids', metric: 'asteroidsShattered', target: 40, rewardTitanium: 120 },
+];
+
+export const BOUNTIES_BY_ID: Record<string, BountyDef> = Object.fromEntries(
+  ORBITAL_BOUNTY_POOL.map((b) => [b.id, b])
+);
+
+export function rollDailyBounties(dateCode: string): ActiveBountyState[] {
+  let h = 2166136261;
+  for (const ch of `BOUNTIES-${dateCode}`) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 16777619);
+  }
+  const rng = mulberry32(h >>> 0);
+  const pool = [...ORBITAL_BOUNTY_POOL];
+  const chosen: ActiveBountyState[] = [];
+  const usedMetrics = new Set<string>();
+  while (chosen.length < 3 && pool.length > 0) {
+    const idx = Math.floor(rng() * pool.length);
+    const pick = pool.splice(idx, 1)[0];
+    if (!usedMetrics.has(pick.metric)) {
+      usedMetrics.add(pick.metric);
+      chosen.push({ id: pick.id, progress: 0, claimed: false });
+    }
+  }
+  return chosen;
 }

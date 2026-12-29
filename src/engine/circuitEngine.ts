@@ -65,6 +65,7 @@ export interface CircuitSummary {
   connectedWeaponCount: number;
   totalWeaponCount: number;
   poweredUids: Set<string>;
+  nodeFluxMap: Map<string, number>;
 }
 
 const DIR_DX = [0, 1, 0, -1];
@@ -171,7 +172,14 @@ export class CircuitSimulator {
     return 0;
   }
 
-  /** Triggered by Active Tactical Switch (SURGE / CRYO VENT) during live combat! */
+  /** Dual-Mode Tactical Switch (50% Quick Cryo-Dash): sheds 55% thermal load cleanly */
+  triggerCryoDashVent() {
+    this.heatLevel = Math.max(0, this.heatLevel - 55);
+    this.overheated = false;
+    this.inRedline = this.heatLevel >= 70;
+  }
+
+  /** Triggered by Active Tactical Switch (100% SURGE / CRYO VENT) during live combat! */
   triggerThermalVentAndSurge(): WeaponFireEvent[] {
     this.heatLevel = 0;
     this.overheated = false;
@@ -412,11 +420,12 @@ export class CircuitSimulator {
       connectedWeaponCount,
       totalWeaponCount,
       poweredUids,
+      nodeFluxMap: nodeFlux,
     };
   }
 
-  /** Step live circuit pulse flow by dt seconds */
-  step(dt: number, nowSec: number, previewMode = false): CircuitStepResult {
+  /** Step live circuit pulse flow by dt seconds (externalClockMult supports EMP Jammer 0.75x & Overclock Beacon 2.0x!) */
+  step(dt: number, nowSec: number, previewMode = false, externalClockMult = 1.0): CircuitStepResult {
     const weaponFires: WeaponFireEvent[] = [];
     let shieldRestored = 0;
     let pulsesCreated = 0;
@@ -452,8 +461,10 @@ export class CircuitSimulator {
     const zeroThrottle = this.hasBossRelic('br_redline_master') || cryoTier === 3;
     const hardpointAmp = this.hasBossRelic('br_hardpoint_amp');
 
-    const rateMult = 1 + relicRateBonus + (ovcTier === 3 ? 0.6 : ovcTier === 2 ? 0.35 : ovcTier === 1 ? 0.16 : 0);
-    const busSpeed = 2.75 * (1 + (ovcTier >= 1 ? 0.22 : 0));
+    const rateMult =
+      (1 + relicRateBonus + (ovcTier === 3 ? 0.6 : ovcTier === 2 ? 0.35 : ovcTier === 1 ? 0.16 : 0)) *
+      Math.max(0.45, externalClockMult);
+    const busSpeed = 2.75 * (1 + (ovcTier >= 1 ? 0.22 : 0)) * Math.max(0.65, Math.min(1.65, externalClockMult));
 
     // Passive thermal cooling
     const cryoCoolBonus = cryoTier === 3 ? 28 : cryoTier === 2 ? 18 : cryoTier === 1 ? 12 : 7.5;

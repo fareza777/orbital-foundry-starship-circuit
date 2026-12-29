@@ -36,6 +36,7 @@ export function createDefaultSave(): SaveState {
   const base: Omit<SaveState, 'checksum'> = {
     version: SCHEMA_VERSION,
     onboardingComplete: false,
+    circuitGuideComplete: false,
     settings: {
       theme: 'light', // Default Light Mode per F7 Developer Global Standard
       sfxEnabled: true,
@@ -63,6 +64,8 @@ export function createDefaultSave(): SaveState {
       'cp_01',
     ],
     claimedAchievements: [],
+    bountyDateCode: '',
+    activeBounties: [],
     stats: {
       runsStarted: 0,
       runsWon: 0,
@@ -109,6 +112,9 @@ function parseAndValidate(raw: string | null): SaveState | null {
       stats: { ...defaults.stats, ...(parsed.stats || {}) },
       hangarUpgrades: { ...defaults.hangarUpgrades, ...(parsed.hangarUpgrades || {}) },
       unlockedTechNodes: Array.isArray(parsed.unlockedTechNodes) ? parsed.unlockedTechNodes : [],
+      activeBounties: Array.isArray(parsed.activeBounties) ? parsed.activeBounties : [],
+      bountyDateCode: typeof parsed.bountyDateCode === 'string' ? parsed.bountyDateCode : '',
+      circuitGuideComplete: Boolean(parsed.circuitGuideComplete),
     };
   } catch {
     return null;

@@ -21,6 +21,7 @@ import {
 import {
   ACHIEVEMENTS,
   BOSS_RELICS,
+  BOUNTIES_BY_ID,
   DAILY_REWARDS,
   ORBIT_ROUTES,
   SHIP_FRAMES,
@@ -32,6 +33,7 @@ import {
   getDailyTelemetrySeed,
   getWaveBalanceProfile,
   mulberry32,
+  rollDailyBounties,
 } from '../data/shipsAndModes';
 import { OrbitalCombatEngine, type CombatHudSnapshot, type CombatWaveResult } from '../engine/combatEngine';
 import { HangarShipPreviewGL, pbrRenderer } from '../engine/webglRenderer';
@@ -82,6 +84,7 @@ export class OrbitalFoundryApp {
     bossesDefeated: number;
     pulsesRouted: number;
     megaDischarges: number;
+    damageBySource: Record<string, number>;
     mode: GameMode;
     ascensionUnlocked: boolean;
     blueprint: BlueprintSnapshot;
@@ -106,7 +109,10 @@ export class OrbitalFoundryApp {
       this.activeRun.overclockLabCharges = this.activeRun.overclockLabCharges || 0;
       this.activeRun.pityCounter = this.activeRun.pityCounter || 0;
       this.activeRun.freeRerollUsedWave = this.activeRun.freeRerollUsedWave ?? -1;
+      this.activeRun.damageBySource = this.activeRun.damageBySource || {};
+      this.activeRun.boostRingsPassed = this.activeRun.boostRingsPassed || 0;
     }
+    this.ensureDailyBounties();
     this.applyTheme(this.save.settings.theme);
     foleyAudio.configure(this.save.settings.sfxEnabled, this.save.settings.ambientEnabled);
     nativeBridge.setHapticsEnabled(this.save.settings.hapticsEnabled);
@@ -260,6 +266,28 @@ export class OrbitalFoundryApp {
 
   private isDailyRewardReady(): boolean {
     return this.save.lastDailyClaimDate !== getTodayIsoDate();
+  }
+
+  private ensureDailyBounties() {
+    const today = getTodayIsoDate();
+    if (this.save.bountyDateCode !== today || !this.save.activeBounties || this.save.activeBounties.length === 0) {
+      this.save.bountyDateCode = today;
+      this.save.activeBounties = rollDailyBounties(today);
+      persistSave(this.save);
+    }
+  }
+
+  private advanceBounties(deltas: Partial<Record<import('../types').BountyMetric, number>>) {
+    this.ensureDailyBounties();
+    for (const ab of this.save.activeBounties) {
+      if (ab.claimed) continue;
+      const def = BOUNTIES_BY_ID[ab.id];
+      if (!def) continue;
+      const d = deltas[def.metric] || 0;
+      if (d > 0) {
+        ab.progress = Math.min(def.target, ab.progress + d);
+      }
+    }
   }
 
   private getClaimableAchievementCount(): number {
@@ -469,6 +497,42 @@ export class OrbitalFoundryApp {
                 .join('')}
             </div>
           </div>
+
+          <!-- DAILY ORBITAL BOUNTIES (3 ROTATING CONTRACTS) -->
+          <div class="hw-panel compact">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+              <div class="hw-kicker">ORBITAL BOUNTIES (DAILY CONTRACTS)</div>
+              <span style="font-family:var(--font-mono);font-size:8.5px;opacity:0.75;">${this.save.bountyDateCode}</span>
+            </div>
+            <div class="bounty-list">
+              ${(this.save.activeBounties || [])
+                .map((ab) => {
+                  const def = BOUNTIES_BY_ID[ab.id];
+                  if (!def) return '';
+                  const pct = Math.min(100, Math.round((ab.progress / def.target) * 100));
+                  const done = ab.progress >= def.target;
+                  return `
+                  <div class="bounty-row ${ab.claimed ? 'claimed' : done ? 'ready' : ''}">
+                    <div style="flex:1;min-width:0;">
+                      <div style="font-size:10px;font-weight:800;display:flex;justify-content:space-between;gap:6px;">
+                        <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">[${def.code}] ${def.title}</span>
+                        <span style="font-family:var(--font-mono);flex-shrink:0;">${Math.min(ab.progress, def.target)}/${def.target}</span>
+                      </div>
+                      <div class="hstat-track" style="margin-top:3px;"><div class="hstat-fill ${done ? 'spd' : 'hull'}" style="width:${pct}%;"></div></div>
+                    </div>
+                    ${
+                      ab.claimed
+                        ? `<span class="bounty-done-tag">CLAIMED</span>`
+                        : done
+                          ? `<button class="hw-btn sm primary" data-claim-bounty="${ab.id}" style="min-height:28px;padding:0 7px;font-size:9px;">+${def.rewardTitanium} Ti</button>`
+                          : `<span style="font-family:var(--font-mono);font-size:9px;font-weight:800;color:var(--accent-orange);flex-shrink:0;">+${def.rewardTitanium}T</span>`
+                    }
+                  </div>
+                `;
+                })
+                .join('')}
+            </div>
+          </div>
         </div>
 
         <!-- BOTTOM COCKPIT NAVIGATION DOCK -->
@@ -580,6 +644,22 @@ export class OrbitalFoundryApp {
         nativeBridge.haptic('heavy');
         persistSave(this.save);
         this.showToast(`Tech Unlocked: [${node.code}] ${node.name}!`);
+        this.renderHangar();
+      };
+    });
+
+    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-claim-bounty]').forEach((btn) => {
+      btn.onclick = () => {
+        const bid = btn.dataset.claimBounty!;
+        const ab = (this.save.activeBounties || []).find((b) => b.id === bid);
+        const def = BOUNTIES_BY_ID[bid];
+        if (!ab || !def || ab.claimed || ab.progress < def.target) return;
+        ab.claimed = true;
+        this.save.titaniumBank += def.rewardTitanium;
+        foleyAudio.playFusionLock();
+        nativeBridge.haptic('heavy');
+        persistSave(this.save);
+        this.showToast(`Bounty Cleared: +${def.rewardTitanium} Foundry Titanium!`);
         this.renderHangar();
       };
     });
@@ -783,6 +863,8 @@ export class OrbitalFoundryApp {
       enemiesDefeated: 0,
       bossesDefeated: 0,
       totalDamageDealt: 0,
+      damageBySource: {},
+      boostRingsPassed: 0,
       pulsesFired: 0,
       megaDischarges: 0,
       rerollCost: 10,
@@ -824,10 +906,13 @@ export class OrbitalFoundryApp {
               </div>
               <button class="hw-btn sm" id="btn-combat-pause" style="min-height:32px;">II</button>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;">
-              <span>W${run.wave}${run.mode === 'endless_orbit' ? ' ∞' : `/${run.maxWaves}`} • <strong id="hud-timer" style="color:var(--accent-orange);">45s</strong></span>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;gap:4px;flex-wrap:wrap;">
+              <span>W${run.wave}${run.mode === 'endless_orbit' ? ' ∞' : `/${run.maxWaves}`} • <strong id="hud-timer" style="color:var(--accent-orange);">35s</strong></span>
               <span id="hud-heat-wrap">THERM <strong id="hud-heat">0%</strong></span>
               <span id="hud-flare-badge" style="display:none;color:#f59e0b;">☀ 2x SOLAR</span>
+              <span id="hud-jam-badge" style="display:none;color:#dc2626;">⚠ JAM -25%</span>
+              <span id="hud-oc-badge" style="display:none;color:#eab308;">⚡ 2x HZ</span>
+              <span id="hud-chain-badge" style="display:none;color:#0284c7;">×0 CHAIN</span>
               <span>Ti <strong id="hud-scrap">${run.scrap}</strong></span>
             </div>
           </div>
@@ -881,6 +966,9 @@ export class OrbitalFoundryApp {
     const timerEl = this.screenEl.querySelector('#hud-timer') as HTMLElement;
     const heatEl = this.screenEl.querySelector('#hud-heat') as HTMLElement;
     const flareBadge = this.screenEl.querySelector('#hud-flare-badge') as HTMLElement;
+    const jamBadge = this.screenEl.querySelector('#hud-jam-badge') as HTMLElement;
+    const ocBadge = this.screenEl.querySelector('#hud-oc-badge') as HTMLElement;
+    const chainBadge = this.screenEl.querySelector('#hud-chain-badge') as HTMLElement;
     const scrapEl = this.screenEl.querySelector('#hud-scrap') as HTMLElement;
     const hzEl = this.screenEl.querySelector('#hud-hz') as HTMLElement;
     const bossPanel = this.screenEl.querySelector('#hud-boss-panel') as HTMLElement;
@@ -915,6 +1003,19 @@ export class OrbitalFoundryApp {
       }
 
       flareBadge.style.display = snap.solarFlareActive ? 'inline' : 'none';
+      jamBadge.style.display = snap.jammerActive ? 'inline' : 'none';
+      if (snap.overclockBoostSec > 0) {
+        ocBadge.style.display = 'inline';
+        ocBadge.textContent = `⚡ 2x HZ (${snap.overclockBoostSec}s)`;
+      } else {
+        ocBadge.style.display = 'none';
+      }
+      if (snap.killChain >= 3) {
+        chainBadge.style.display = 'inline';
+        chainBadge.textContent = `×${snap.killChain} CHAIN`;
+      } else {
+        chainBadge.style.display = 'none';
+      }
       scrapEl.textContent = String(snap.scrap);
       hzEl.textContent = `${snap.pulsesPerSec} Hz`;
 
@@ -935,12 +1036,18 @@ export class OrbitalFoundryApp {
         alertBannerEl.style.display = 'none';
       }
 
-      // Active Tactical Switch (SURGE / CRYO VENT)
+      // Dual-Mode Active Tactical Switch: 50%-99% Quick CRYO-DASH vs 100% Full EMP SURGE VENT!
       surgeFill.style.width = `${snap.surgeChargePct}%`;
-      const surgeReady = snap.surgeChargePct >= 100;
-      surgeBtn.disabled = !surgeReady;
-      surgeBtn.classList.toggle('ready', surgeReady);
-      surgeLabel.textContent = surgeReady ? '⚡ SURGE VENT' : `SURGE ${snap.surgeChargePct}%`;
+      const fullReady = snap.surgeChargePct >= 100;
+      const dashReady = snap.surgeChargePct >= 50 && !fullReady;
+      surgeBtn.disabled = !fullReady && !dashReady;
+      surgeBtn.classList.toggle('ready', fullReady);
+      surgeBtn.classList.toggle('dash-ready', dashReady);
+      surgeLabel.textContent = fullReady
+        ? '⚡ SURGE VENT'
+        : dashReady
+          ? `❄ CRYO DASH (${snap.surgeChargePct}%)`
+          : `SURGE ${snap.surgeChargePct}%`;
 
       rebootBtn.style.display = snap.shieldRebootReady && snap.shield <= 4 && hpPct < 65 ? 'inline-flex' : 'none';
     };
@@ -963,8 +1070,11 @@ export class OrbitalFoundryApp {
     this.combatEngine.start();
 
     surgeBtn.onclick = () => {
-      if (this.combatEngine?.triggerTacticalSurgeVent()) {
+      const mode = this.combatEngine?.triggerTacticalSurgeVent();
+      if (mode === 'full') {
         this.showToast('CAPACITOR SURGE + CRYO EMP VENT DEPLOYED!');
+      } else if (mode === 'dash') {
+        this.showToast('QUICK CRYO-DASH ENGAGED (-55% HEAT + SPEED BOOST)!');
       }
     };
 
@@ -995,6 +1105,11 @@ export class OrbitalFoundryApp {
     run.bossesDefeated += res.bossesDefeated;
     run.pulsesFired += res.pulsesRouted;
     run.megaDischarges += res.megaDischarges;
+    run.boostRingsPassed = (run.boostRingsPassed || 0) + (res.boostRingsPassed || 0);
+    run.damageBySource = run.damageBySource || {};
+    for (const [src, val] of Object.entries(res.damageBySource || {})) {
+      run.damageBySource[src] = (run.damageBySource[src] || 0) + val;
+    }
     run.hull = res.remainingHull;
     run.shield = res.remainingShield;
 
@@ -1004,6 +1119,15 @@ export class OrbitalFoundryApp {
     this.save.stats.pulsesRouted += res.pulsesRouted;
     this.save.stats.megaDischarges += res.megaDischarges;
     this.save.stats.titaniumCollected += res.scrapEarned;
+
+    this.advanceBounties({
+      wavesCleared: res.outcome !== 'defeat' ? 1 : 0,
+      megaDischarges: res.megaDischarges,
+      asteroidsShattered: res.asteroidsShattered,
+      bossesDestroyed: res.bossesDefeated,
+      boostRingsPassed: res.boostRingsPassed || 0,
+      enemiesDestroyed: res.enemiesDefeated,
+    });
 
     if (res.outcome === 'wave_cleared') {
       const tech = computeTechBonuses(this.save);
@@ -1100,6 +1224,7 @@ export class OrbitalFoundryApp {
       bossesDefeated: run.bossesDefeated,
       pulsesRouted: run.pulsesFired,
       megaDischarges: run.megaDischarges,
+      damageBySource: { ...(run.damageBySource || {}) },
       mode: run.mode,
       ascensionUnlocked,
       blueprint: {
@@ -1135,6 +1260,11 @@ export class OrbitalFoundryApp {
       run,
       hangarReactorLevel: this.save.hangarUpgrades.reactorOutput,
       techBonuses: tech,
+      showGuide: !this.save.circuitGuideComplete,
+      onDismissGuide: () => {
+        this.save.circuitGuideComplete = true;
+        persistSave(this.save);
+      },
       onRunChanged: () => saveActiveRun(run),
       onLaunchWave: () => {
         saveActiveRun(run);
@@ -1319,6 +1449,34 @@ export class OrbitalFoundryApp {
               <div style="font-size:15px;font-weight:900;color:var(--accent-gold);">${d.megaDischarges}</div>
             </div>
           </div>
+
+          ${
+            (() => {
+              const entries = Object.entries(d.damageBySource || {})
+                .filter(([, v]) => v > 0)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 4);
+              const tot = entries.reduce((acc, [, v]) => acc + v, 0);
+              if (tot <= 0) return '';
+              return `
+                <div class="dps-breakdown-box">
+                  <div class="hw-kicker" style="margin-bottom:5px;text-align:left;">WEAPON DPS TELEMETRY BREAKDOWN</div>
+                  ${entries
+                    .map(([name, val], idx) => {
+                      const pct = Math.max(1, Math.round((val / tot) * 100));
+                      const fillCls = idx === 0 ? 'hull' : idx === 1 ? 'shd' : 'spd';
+                      return `
+                      <div class="dps-bar-row">
+                        <div class="dps-bar-head"><span>${name}</span><strong>${pct}% (${val})</strong></div>
+                        <div class="hstat-track"><div class="hstat-fill ${fillCls}" style="width:${pct}%;"></div></div>
+                      </div>
+                    `;
+                    })
+                    .join('')}
+                </div>
+              `;
+            })()
+          }
 
           ${
             d.ascensionUnlocked

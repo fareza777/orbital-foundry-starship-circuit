@@ -65,6 +65,8 @@ const SPRITE_KEYS = [
   'enemy_shield_relay',
   'enemy_mortar_barge',
   'enemy_cargo_freighter',
+  'enemy_emp_jammer',
+  'enemy_repair_drone',
   'asteroid_1',
   'asteroid_2',
   'asteroid_3',
@@ -241,6 +243,8 @@ export class OrbitalPBRRenderer {
   public vfxAtlas: HTMLImageElement | null = null;
   public bgLightImg: HTMLImageElement | null = null;
   public bgDarkImg: HTMLImageElement | null = null;
+  public bgTerminatorImg: HTMLImageElement | null = null;
+  public bgRingImg: HTMLImageElement | null = null;
   public ready = false;
   public isWebGL = false;
 
@@ -387,6 +391,12 @@ export class OrbitalPBRRenderer {
       }),
       loadImg('./assets/bg/bg_orbit_dark.jpg').then((i) => {
         this.bgDarkImg = i;
+      }),
+      loadImg('./assets/bg/bg_orbit_terminator.jpg').then((i) => {
+        this.bgTerminatorImg = i;
+      }),
+      loadImg('./assets/bg/bg_orbit_ring.jpg').then((i) => {
+        this.bgRingImg = i;
       })
     );
 

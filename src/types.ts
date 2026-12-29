@@ -235,10 +235,34 @@ export interface LifetimeStats {
   uniqueItemsDiscovered: number;
 }
 
+export type BountyMetric =
+  | 'wavesCleared'
+  | 'megaDischarges'
+  | 'asteroidsShattered'
+  | 'bossesDestroyed'
+  | 'boostRingsPassed'
+  | 'enemiesDestroyed';
+
+export interface BountyDef {
+  id: string;
+  code: string;
+  title: string;
+  metric: BountyMetric;
+  target: number;
+  rewardTitanium: number;
+}
+
+export interface ActiveBountyState {
+  id: string;
+  progress: number;
+  claimed: boolean;
+}
+
 export interface SaveState {
   version: number;
   checksum: string;
   onboardingComplete: boolean;
+  circuitGuideComplete: boolean;
   settings: GameSettings;
   titaniumBank: number;
   unlockedShips: string[];
@@ -253,6 +277,8 @@ export interface SaveState {
   lastActiveTimestamp: number;
   discoveredItemIds: string[];
   claimedAchievements: string[];
+  bountyDateCode: string;
+  activeBounties: ActiveBountyState[];
   stats: LifetimeStats;
   hangarUpgrades: {
     hullPlating: number;
@@ -296,6 +322,8 @@ export interface ActiveRunState {
   enemiesDefeated: number;
   bossesDefeated: number;
   totalDamageDealt: number;
+  damageBySource: Record<string, number>; // Per-weapon DPS breakdown telemetry for Debrief chart!
+  boostRingsPassed: number;
   pulsesFired: number;
   megaDischarges: number;
   rerollCost: number;
