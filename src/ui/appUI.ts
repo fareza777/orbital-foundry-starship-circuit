@@ -53,13 +53,15 @@ import {
   saveActiveRun,
   type OfflineRewardSummary,
 } from '../services/saveSystem';
-import type { ActiveRunState, GameMode, ItemCategory, OrbitRouteId, PlacedChip, SaveState, TechBranchId } from '../types';
+import type { ActiveRunState, GameMode, ItemCategory, ItemDef, OrbitRouteId, PlacedChip, SaveState, TechBranchId } from '../types';
 import { generateBlueprintCardBlob, type BlueprintSnapshot } from './blueprintCard';
-import { CircuitBayController, chipAtlasBgPos, patchAtlasBgPos } from './circuitBayUI';
+import { CircuitBayController, chipAtlasBgPos, formatChipStatBadge, formatChipStatPills, patchAtlasBgPos } from './circuitBayUI';
 import { runDualSplashSequence } from './splashController';
 
 type ViewName =
   | 'hangar'
+  | 'tech'
+  | 'missions'
   | 'combat'
   | 'circuit'
   | 'debrief'
@@ -67,6 +69,35 @@ type ViewName =
   | 'achievements'
   | 'settings'
   | 'about';
+
+const SHIP_PASSIVE_SHORT: Record<string, string> = {
+  delta_interceptor: '+12% Straight Trace',
+  twin_reactor: '2 Cores • +25% Mega',
+  ring_carrier: '3+ Hops: +2 SHD • +15%',
+  rail_barge: 'Top Row +2 Pierce • +20%',
+  solar_skimmer: '+15% SPD • +25% Solar',
+  drone_hive: '+30% Escort Fire Rate',
+};
+
+const BOSS_RELIC_SHORT: Record<string, string> = {
+  br_lossless_split: 'Splitters keep 100% power',
+  br_rapid_cap: 'Capacitors fire every 2 pulses (+30%)',
+  br_rico_echo: 'Every 3 ricochets inject +1 pulse',
+  br_redline_master: 'Redline +65% DMG • Zero Overheat',
+  br_hardpoint_amp: '2× CORE (+50% Hz) & POD (+70% DMG)',
+  br_escort_overdrive: '+1 Escort Sat • +40% Fire Rate',
+};
+
+const UI_SVG = {
+  tech: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 20 7 20 17 12 22 4 17 4 7"/><circle cx="12" cy="12" r="3"/></svg>`,
+  missions: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><path d="M8.5 14.5 7 22l5-2.5L17 22l-1.5-7.5"/></svg>`,
+  manual: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>`,
+  settings: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg>`,
+  about: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7" r="0.8" fill="currentColor"/></svg>`,
+  steer: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 19 20 12 16 5 20"/></svg>`,
+  wire: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9" width="6" height="6" rx="1"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/><path d="M9 12h3v-5h3M12 12v5h3"/></svg>`,
+  surge: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10"/></svg>`,
+};
 
 export class OrbitalFoundryApp {
   private root: HTMLElement;
@@ -98,8 +129,9 @@ export class OrbitalFoundryApp {
 
   private manualFilter: ItemCategory | 'all' = 'all';
   private manualSearch = '';
-  private onboardingStep = 0;
   private selectedTechBranch: TechBranchId = 'propulsion';
+  private selectedMode: GameMode = 'orbit_campaign';
+  private missionsTab: 'bounties' | 'patches' = 'bounties';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -205,7 +237,13 @@ export class OrbitalFoundryApp {
   private syncBannerForView(view: ViewName) {
     const allowBanner =
       !this.save.removeAdsOwned &&
-      (view === 'hangar' || view === 'manual' || view === 'achievements' || view === 'settings' || view === 'about');
+      (view === 'hangar' ||
+        view === 'tech' ||
+        view === 'missions' ||
+        view === 'manual' ||
+        view === 'achievements' ||
+        view === 'settings' ||
+        view === 'about');
     if (allowBanner) {
       void nativeBridge.showBanner().then((h) => {
         if (nativeBridge.isAndroidNative) {
@@ -252,6 +290,12 @@ export class OrbitalFoundryApp {
       case 'hangar':
         this.renderHangar();
         break;
+      case 'tech':
+        this.renderTechTree();
+        break;
+      case 'missions':
+        this.renderMissions();
+        break;
       case 'combat':
         this.renderCombat();
         break;
@@ -265,7 +309,8 @@ export class OrbitalFoundryApp {
         this.renderManual();
         break;
       case 'achievements':
-        this.renderAchievements();
+        this.missionsTab = 'patches';
+        this.renderMissions();
         break;
       case 'settings':
         this.renderSettings();
@@ -308,254 +353,193 @@ export class OrbitalFoundryApp {
     ).length;
   }
 
+  private getClaimableBountiesCount(): number {
+    return (this.save.activeBounties || []).filter((ab) => {
+      const def = BOUNTIES_BY_ID[ab.id];
+      return def && !ab.claimed && ab.progress >= def.target;
+    }).length;
+  }
+
+  private getClaimableMissionsCount(): number {
+    return this.getClaimableBountiesCount() + this.getClaimableAchievementCount() + (this.isDailyRewardReady() ? 1 : 0);
+  }
+
+  private getAffordableTechCount(): number {
+    const owned = new Set(this.save.unlockedTechNodes || []);
+    return TECH_TREE.filter(
+      (n) => !owned.has(n.id) && (!n.requires || owned.has(n.requires)) && this.save.titaniumBank >= n.cost
+    ).length;
+  }
+
   // ===========================================================================
-  // HANGAR FOUNDRY — INTERACTIVE WEBGL2 TILT SHOWCASE + 5x5 MINI SCHEMATIC!
+  // HANGAR FOUNDRY v7 — ZERO-SCROLL HERO SHOWCASE (ICON-FIRST, ZERO WALL OF TEXT)
   // ===========================================================================
 
   private renderHangar() {
-    const ship = SHIPS_BY_ID[this.save.selectedShipId] || SHIP_FRAMES[0];
+    const shipIdx = Math.max(0, SHIP_FRAMES.findIndex((s) => s.id === this.save.selectedShipId));
+    const ship = SHIP_FRAMES[shipIdx] || SHIP_FRAMES[0];
     const unlocked = this.save.unlockedShips.includes(ship.id);
     const asc = getAscensionModifier(this.save.selectedAscension);
     const dailySeed = getDailyTelemetrySeed();
     const dailyReady = this.isDailyRewardReady();
-    const achReady = this.getClaimableAchievementCount();
+    const missionsBadge = this.getClaimableMissionsCount();
+    const affordableTech = this.getAffordableTechCount();
     const tech = computeTechBonuses(this.save);
-    const unlockedTech = new Set(this.save.unlockedTechNodes || []);
+    const activeCoating = HULL_COATINGS_BY_ID[this.save.selectedCoatingId] || HULL_COATINGS[0];
 
     const effHull = ship.baseHull + tech.maxHullBonus;
     const effShield = ship.baseShield + tech.maxShieldBonus;
     const effSpdPct = Math.round(ship.baseSpeed * (100 + tech.moveSpeedPct));
-    const hullBarPct = Math.min(100, Math.round((effHull / 260) * 100));
-    const shdBarPct = Math.min(100, Math.round((effShield / 150) * 100));
-    const spdBarPct = Math.min(100, Math.round((effSpdPct / 135) * 100));
-
-    const activeCoating = HULL_COATINGS_BY_ID[this.save.selectedCoatingId] || HULL_COATINGS[0];
-    const branchCounts = {
-      propulsion: TECH_TREE.filter((n) => n.branch === 'propulsion' && unlockedTech.has(n.id)).length,
-      avionics: TECH_TREE.filter((n) => n.branch === 'avionics' && unlockedTech.has(n.id)).length,
-      logistics: TECH_TREE.filter((n) => n.branch === 'logistics' && unlockedTech.has(n.id)).length,
+    const modeLabels: Record<GameMode, string> = {
+      orbit_campaign: 'LAUNCH SORTIE',
+      daily_seed: 'LAUNCH DAILY',
+      endless_orbit: 'LAUNCH ENDLESS',
+      boss_rush: 'LAUNCH BOSS RUSH',
     };
-    const branchNodes = TECH_TREE.filter((n) => n.branch === this.selectedTechBranch);
+    const isDailyMode = this.selectedMode === 'daily_seed';
+    const canLaunchSelected = isDailyMode || unlocked;
 
     this.screenEl.innerHTML = `
       <div class="hangar-bg"></div>
-      <div style="position:relative;z-index:2;display:flex;flex-direction:column;height:100%;min-height:0;gap:6px;">
-        <!-- TOP TELEMETRY BAR -->
+      <div class="hangar-shell">
+        <!-- COMPACT TOP BAR -->
         <div class="topbar">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <img src="./assets/brand/app_icon_192.png" alt="Icon" style="width:34px;height:34px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.38);" />
-            <div>
-              <div class="hw-kicker" style="line-height:1;">ORBITAL FOUNDRY</div>
-              <div style="font-family:var(--font-display);font-size:13.5px;font-weight:700;letter-spacing:0.06em;">STARSHIP CIRCUIT</div>
-            </div>
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <img src="./assets/brand/app_icon_192.png" alt="Icon" style="width:32px;height:32px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.4);" />
+            <div style="font-family:var(--font-display);font-size:14px;font-weight:700;letter-spacing:0.07em;white-space:nowrap;">ORBITAL FOUNDRY</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
-            <div class="currency-pill" title="Orbital Titanium Bank">
+            <div class="currency-pill" title="Foundry Titanium">
               <img src="./assets/sprites/pickup_titanium.png" alt="Ti" />
               <span>${this.save.titaniumBank}</span>
             </div>
-            <button class="hw-btn sm ${dailyReady ? 'primary' : ''}" id="btn-daily-modal">
-              ${dailyReady ? 'DAILY ★' : 'DAILY'}
+            <button class="hw-btn sm ${dailyReady ? 'primary' : ''}" id="btn-daily-modal" style="min-height:30px;padding:0 8px;">
+              ${dailyReady ? 'DAILY ★' : this.save.removeAdsOwned ? 'PRO ✓' : 'NO ADS'}
             </button>
           </div>
         </div>
 
-        <div class="screen-scroll" style="display:flex;flex-direction:column;gap:6px;">
-          <!-- SPACECRAFT SHOWCASE WITH LIVE WEBGL2 TILT + GANTRY SCAN + ANIMATED STAT BARS -->
-          <div class="hw-panel compact">
-            <div class="ship-showcase">
-              <div class="ship-preview-box" title="Drag to tilt sunlit Normal-Map glints">
-                <div class="gantry-scan-line"></div>
-                <canvas id="hangar-gl-ship" width="224" height="224" style="width:104px;height:104px;cursor:grab;position:relative;z-index:2;"></canvas>
-                <span style="position:absolute;bottom:3px;right:5px;font-family:var(--font-mono);font-size:7.5px;color:#7dd3fc;opacity:0.85;z-index:3;">TILT 3D</span>
+        <!-- ZERO-SCROLL HERO SPACECRAFT SHOWCASE -->
+        <div class="hw-panel compact hero-ship-panel">
+          <div class="hero-top-row">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <h2 class="hw-title" style="font-size:17px;line-height:1.1;">${ship.name}</h2>
+                <span class="tag-pill" style="background:${SYNERGY_INFO[ship.bonusTag].color};font-size:8px;">${SYNERGY_INFO[ship.bonusTag].shortCode}</span>
               </div>
-              <div style="flex:1;min-width:0;">
-                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-                  <div>
-                    <div class="hw-kicker">${ship.designation}</div>
-                    <h2 class="hw-title" style="font-size:15.5px;margin:1px 0 3px;">${ship.name}</h2>
-                  </div>
-                  <canvas id="hangar-mini-cv" class="hangar-mini-cv" width="48" height="48" title="Live Starter Circuit Pulse Preview"></canvas>
-                </div>
-                <p class="justified-copy" style="font-size:10.5px;margin-bottom:5px;">${ship.description}</p>
-                <div class="hangar-stat-bars">
-                  <div class="hstat-row">
-                    <span>HULL</span>
-                    <div class="hstat-track"><div class="hstat-fill hull" style="width:${hullBarPct}%;"></div></div>
-                    <strong>${effHull}</strong>
-                  </div>
-                  <div class="hstat-row">
-                    <span>SHD</span>
-                    <div class="hstat-track"><div class="hstat-fill shd" style="width:${shdBarPct}%;"></div></div>
-                    <strong>${effShield}</strong>
-                  </div>
-                  <div class="hstat-row">
-                    <span>SPD</span>
-                    <div class="hstat-track"><div class="hstat-fill spd" style="width:${spdBarPct}%;"></div></div>
-                    <strong>${effSpdPct}%</strong>
-                  </div>
-                </div>
-              </div>
+              <div class="hero-passive-tag">${SHIP_PASSIVE_SHORT[ship.id] || ship.passiveTitle}</div>
             </div>
-            <div style="font-size:10px;padding:4px 6px;border-radius:5px;background:var(--bg-recess);color:var(--ink-secondary);margin-bottom:5px;">
-              <strong>${ship.passiveTitle}:</strong> ${ship.passiveDesc}
-            </div>
-            <!-- 5 EARNED AEROSPACE HULL COATINGS (LIVE WEBGL2 PBR LIVERY) -->
-            <div class="coating-strip">
-              <span style="font-family:var(--font-mono);font-size:8.5px;font-weight:800;opacity:0.75;margin-right:2px;">COAT:</span>
-              ${HULL_COATINGS.map((c) => {
-                const isOwn = isCoatingUnlocked(c, this.save);
-                const isAct = activeCoating.id === c.id;
-                return `
-                  <button class="coating-swatch ${isAct ? 'active' : ''} ${!isOwn ? 'locked' : ''}" data-coating="${c.id}" title="${c.name} (${isOwn ? 'Unlocked' : c.unlockHint})">
-                    <span class="coating-dot" style="background:${c.swatch};"></span>
-                    <span>${c.name.split(' ')[0]}</span>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-            <div class="ship-selector-strip">
-              ${SHIP_FRAMES.map((s) => {
-                const isOwn = this.save.unlockedShips.includes(s.id);
-                return `
-                  <button class="ship-tab ${s.id === ship.id ? 'active' : ''} ${!isOwn ? 'locked' : ''}" data-ship="${s.id}" title="${s.name}">
-                    <img src="./assets/sprites/${s.spriteKey}.png" alt="${s.name}" />
-                    <span style="font-family:var(--font-mono);font-size:8px;font-weight:700;">${isOwn ? s.designation.slice(0, 5) : `${s.unlockCost}T`}</span>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-            ${
-              !unlocked
-                ? `
-              <button class="hw-btn primary" id="btn-unlock-ship" style="width:100%;margin-top:6px;" ${this.save.titaniumBank < ship.unlockCost ? 'disabled' : ''}>
-                FABRICATE ${ship.name.toUpperCase()} (${ship.unlockCost} TITANIUM)
-              </button>
-            `
-                : ''
-            }
+            <canvas id="hangar-mini-cv" class="hangar-mini-cv" width="46" height="46" title="Live Circuit Preview"></canvas>
           </div>
 
-          <!-- ORBIT THREAT LEVEL (ASCENSION 1-20) & LAUNCH MODES -->
-          <div class="hw-panel compact">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-              <div>
-                <div class="hw-kicker">ORBIT THREAT ASCENSION (1–20)</div>
-                <div style="font-size:12px;font-weight:800;">${asc.title} <span style="font-family:var(--font-mono);color:var(--accent-cobalt);">(+${asc.titaniumBonusPct}% Ti)</span></div>
-              </div>
-              <div style="display:flex;align-items:center;gap:4px;">
-                <button class="hw-btn sm" id="btn-asc-dec" ${this.save.selectedAscension <= 1 ? 'disabled' : ''}>−</button>
-                <span style="font-family:var(--font-mono);font-weight:800;min-width:26px;text-align:center;">A${this.save.selectedAscension}</span>
-                <button class="hw-btn sm" id="btn-asc-inc" ${this.save.selectedAscension >= this.save.maxUnlockedAscension ? 'disabled' : ''}>+</button>
+          <div class="hero-stage-row">
+            <button class="hero-arrow-btn" id="btn-ship-prev" aria-label="Previous Ship">◀</button>
+            <div class="hero-preview-bay" title="Drag to tilt 3D lighting">
+              <div class="gantry-scan-line"></div>
+              <canvas id="hangar-gl-ship" width="280" height="280" class="hero-gl-canvas"></canvas>
+              <div class="coating-dot-bar" title="Hull Coating">
+                ${HULL_COATINGS.map((c) => {
+                  const isOwn = isCoatingUnlocked(c, this.save);
+                  const isAct = activeCoating.id === c.id;
+                  return `<button class="coating-circle ${isAct ? 'active' : ''} ${!isOwn ? 'locked' : ''}" data-coating="${c.id}" style="background:${c.swatch};" aria-label="${c.name}" title="${c.name}${isOwn ? '' : ` (${c.unlockHint})`}"></button>`;
+                }).join('')}
               </div>
             </div>
-            <div style="font-size:10.5px;color:var(--ink-secondary);margin-bottom:6px;">${asc.note}</div>
-
-            ${
-              this.activeRun
-                ? `
-              <button class="hw-btn primary" id="btn-resume-run" style="width:100%;margin-bottom:6px;min-height:44px;">
-                RESUME ACTIVE SORTIE (WAVE ${this.activeRun.wave}) ▶
-              </button>
-            `
-                : ''
-            }
-
-            <button class="hw-btn primary" id="btn-launch-campaign" style="width:100%;min-height:46px;font-size:14px;" ${!unlocked ? 'disabled' : ''}>
-              LAUNCH ORBITAL SORTIE ▶
-            </button>
-
-            <div class="mode-row mode-row-4">
-              <button class="hw-btn sm" id="btn-launch-daily" title="Seed ${dailySeed.dateCode}">DAILY SEED</button>
-              <button class="hw-btn sm" id="btn-launch-endless" ${!unlocked ? 'disabled' : ''}>ENDLESS</button>
-              <button class="hw-btn sm" id="btn-launch-rush" ${!unlocked ? 'disabled' : ''} title="4 Colossal Bosses back-to-back with 180 starting Scrap">BOSS RUSH</button>
-              <button class="hw-btn sm" id="btn-remove-ads-shortcut">${this.save.removeAdsOwned ? 'PRO ✓' : 'NO ADS'}</button>
-            </div>
+            <button class="hero-arrow-btn" id="btn-ship-next" aria-label="Next Ship">▶</button>
           </div>
 
-          <!-- 18-NODE PERMANENT 3-BRANCH HANGAR ENGINEERING TECH TREE -->
-          <div class="hw-panel compact">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
-              <div class="hw-kicker">ENGINEERING TECH TREE (${unlockedTech.size}/18)</div>
-              <span style="font-family:var(--font-mono);font-size:8.5px;color:var(--accent-cobalt);font-weight:700;">OFFLINE ${36 + tech.offlineRateBonus} Ti/h</span>
-            </div>
-            <div class="tech-branch-tabs">
-              <button class="tech-tab ${this.selectedTechBranch === 'propulsion' ? 'active' : ''}" data-tech-branch="propulsion">
-                HULL & RCS <span>${branchCounts.propulsion}/6</span>
-              </button>
-              <button class="tech-tab ${this.selectedTechBranch === 'avionics' ? 'active' : ''}" data-tech-branch="avionics">
-                AVIONICS <span>${branchCounts.avionics}/6</span>
-              </button>
-              <button class="tech-tab ${this.selectedTechBranch === 'logistics' ? 'active' : ''}" data-tech-branch="logistics">
-                SALVAGE <span>${branchCounts.logistics}/6</span>
-              </button>
-            </div>
-            <div class="tech-tree-grid">
-              ${branchNodes
-                .map((node) => {
-                  const isOwned = unlockedTech.has(node.id);
-                  const prereqMet = !node.requires || unlockedTech.has(node.requires);
-                  const canBuy = !isOwned && prereqMet && this.save.titaniumBank >= node.cost;
-                  const stateCls = isOwned ? 'owned' : prereqMet ? (canBuy ? 'available' : 'locked-cost') : 'locked-pre';
-                  return `
-                  <button class="tech-node-card ${stateCls}" data-tech-buy="${node.id}" ${!canBuy ? 'disabled' : ''}>
-                    <div class="tech-node-top">
-                      <span class="tech-code">${node.code}</span>
-                      <span class="tech-cost">${isOwned ? 'ONLINE ✓' : prereqMet ? `${node.cost} Ti` : `REQ ${TECH_NODES_BY_ID[node.requires!]?.code || ''}`}</span>
-                    </div>
-                    <div class="tech-node-name">${node.name}</div>
-                    <div class="tech-node-desc">${node.summary}</div>
-                  </button>
-                `;
-                })
-                .join('')}
-            </div>
+          <div class="hero-stat-pills">
+            <div class="hero-stat-pill"><span>HULL</span><strong>${effHull}</strong></div>
+            <div class="hero-stat-pill"><span>SHD</span><strong>${effShield}</strong></div>
+            <div class="hero-stat-pill"><span>SPD</span><strong>${effSpdPct}%</strong></div>
           </div>
 
-          <!-- DAILY ORBITAL BOUNTIES (3 ROTATING CONTRACTS) -->
-          <div class="hw-panel compact">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-              <div class="hw-kicker">ORBITAL BOUNTIES (DAILY CONTRACTS)</div>
-              <span style="font-family:var(--font-mono);font-size:8.5px;opacity:0.75;">${this.save.bountyDateCode}</span>
-            </div>
-            <div class="bounty-list">
-              ${(this.save.activeBounties || [])
-                .map((ab) => {
-                  const def = BOUNTIES_BY_ID[ab.id];
-                  if (!def) return '';
-                  const pct = Math.min(100, Math.round((ab.progress / def.target) * 100));
-                  const done = ab.progress >= def.target;
-                  return `
-                  <div class="bounty-row ${ab.claimed ? 'claimed' : done ? 'ready' : ''}">
-                    <div style="flex:1;min-width:0;">
-                      <div style="font-size:10px;font-weight:800;display:flex;justify-content:space-between;gap:6px;">
-                        <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">[${def.code}] ${def.title}</span>
-                        <span style="font-family:var(--font-mono);flex-shrink:0;">${Math.min(ab.progress, def.target)}/${def.target}</span>
-                      </div>
-                      <div class="hstat-track" style="margin-top:3px;"><div class="hstat-fill ${done ? 'spd' : 'hull'}" style="width:${pct}%;"></div></div>
-                    </div>
-                    ${
-                      ab.claimed
-                        ? `<span class="bounty-done-tag">CLAIMED</span>`
-                        : done
-                          ? `<button class="hw-btn sm primary" data-claim-bounty="${ab.id}" style="min-height:28px;padding:0 7px;font-size:9px;">+${def.rewardTitanium} Ti</button>`
-                          : `<span style="font-family:var(--font-mono);font-size:9px;font-weight:800;color:var(--accent-orange);flex-shrink:0;">+${def.rewardTitanium}T</span>`
-                    }
-                  </div>
-                `;
-                })
-                .join('')}
-            </div>
+          <div class="ship-selector-strip">
+            ${SHIP_FRAMES.map((s) => {
+              const isOwn = this.save.unlockedShips.includes(s.id);
+              return `
+                <button class="ship-tab ${s.id === ship.id ? 'active' : ''} ${!isOwn ? 'locked' : ''}" data-ship="${s.id}" title="${s.name}">
+                  <img src="./assets/sprites/${s.spriteKey}.png" alt="${s.name}" />
+                  <span>${isOwn ? s.designation.slice(0, 5) : `${s.unlockCost}T`}</span>
+                </button>
+              `;
+            }).join('')}
           </div>
         </div>
 
-        <!-- BOTTOM COCKPIT NAVIGATION DOCK -->
+        <!-- LAUNCH CONTROL DOCK -->
+        <div class="hw-panel compact launch-dock-panel">
+          <div class="mode-pill-bar">
+            <button class="mode-pill ${this.selectedMode === 'orbit_campaign' ? 'active' : ''}" data-mode="orbit_campaign">CAMPAIGN</button>
+            <button class="mode-pill ${this.selectedMode === 'daily_seed' ? 'active' : ''}" data-mode="daily_seed">DAILY</button>
+            <button class="mode-pill ${this.selectedMode === 'endless_orbit' ? 'active' : ''}" data-mode="endless_orbit">ENDLESS</button>
+            <button class="mode-pill ${this.selectedMode === 'boss_rush' ? 'active' : ''}" data-mode="boss_rush">BOSS RUSH</button>
+          </div>
+
+          <div class="asc-compact-row">
+            ${
+              isDailyMode
+                ? `<span class="asc-label">SEED <strong>${dailySeed.dateCode}</strong></span><span class="asc-bonus">FIXED FRAME</span>`
+                : `
+                <span class="asc-label">THREAT <strong>A${this.save.selectedAscension}</strong> <span class="asc-bonus">+${asc.titaniumBonusPct}% Ti</span></span>
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <button class="hw-btn sm asc-step-btn" id="btn-asc-dec" ${this.save.selectedAscension <= 1 ? 'disabled' : ''}>−</button>
+                  <button class="hw-btn sm asc-step-btn" id="btn-asc-inc" ${this.save.selectedAscension >= this.save.maxUnlockedAscension ? 'disabled' : ''}>+</button>
+                </div>
+              `
+            }
+          </div>
+
+          ${
+            !canLaunchSelected
+              ? `
+            <button class="hw-btn primary" id="btn-unlock-ship" style="width:100%;min-height:48px;font-size:14px;" ${this.save.titaniumBank < ship.unlockCost ? 'disabled' : ''}>
+              FABRICATE • ${ship.unlockCost} Ti
+            </button>
+          `
+              : this.activeRun
+                ? `
+            <div style="display:flex;gap:6px;">
+              <button class="hw-btn primary" id="btn-resume-run" style="flex:2.2;min-height:48px;font-size:14px;">
+                RESUME W${this.activeRun.wave} ▶
+              </button>
+              <button class="hw-btn" id="btn-launch-selected" style="flex:1;min-height:48px;font-size:12px;">
+                NEW
+              </button>
+            </div>
+          `
+                : `
+            <button class="hw-btn primary" id="btn-launch-selected" style="width:100%;min-height:48px;font-size:15px;">
+              ${modeLabels[this.selectedMode]} ▶
+            </button>
+          `
+          }
+        </div>
+
+        <!-- CLEAN ICON + 1-WORD COCKPIT NAV DOCK -->
         <div class="nav-dock">
-          <button class="hw-btn sm" id="nav-manual">MANUAL<span style="font-size:8px;opacity:.75;">252</span></button>
-          <button class="hw-btn sm ${achReady > 0 ? 'primary' : ''}" id="nav-ach">PATCHES${achReady > 0 ? `<span style="font-size:8px;">+${achReady}</span>` : ''}</button>
-          <button class="hw-btn sm" id="nav-settings">SETTINGS</button>
-          <button class="hw-btn sm" id="nav-about">ABOUT</button>
-          <button class="hw-btn sm" id="nav-share">SHARE</button>
+          <button class="hw-btn sm nav-tab-btn" id="nav-tech">
+            ${UI_SVG.tech}
+            <span>TECH</span>
+            ${affordableTech > 0 ? `<em class="nav-badge">${affordableTech}</em>` : ''}
+          </button>
+          <button class="hw-btn sm nav-tab-btn ${missionsBadge > 0 ? 'primary' : ''}" id="nav-missions">
+            ${UI_SVG.missions}
+            <span>MISSIONS</span>
+            ${missionsBadge > 0 ? `<em class="nav-badge">${missionsBadge}</em>` : ''}
+          </button>
+          <button class="hw-btn sm nav-tab-btn" id="nav-manual">
+            ${UI_SVG.manual}
+            <span>MANUAL</span>
+          </button>
+          <button class="hw-btn sm nav-tab-btn" id="nav-settings">
+            ${UI_SVG.settings}
+            <span>SETTINGS</span>
+          </button>
+          <button class="hw-btn sm nav-tab-btn" id="nav-about">
+            ${UI_SVG.about}
+            <span>ABOUT</span>
+          </button>
         </div>
       </div>
     `;
@@ -571,7 +555,7 @@ export class OrbitalFoundryApp {
       );
     }
 
-    // Boot LIVE animated 5x5 pulse schematic right inside Hangar!
+    // Boot LIVE animated 5x5 pulse schematic
     const miniCv = this.screenEl.querySelector('#hangar-mini-cv') as HTMLCanvasElement | null;
     if (miniCv) {
       const starterPlaced: PlacedChip[] = ship.starterLoadout.map((s, i) => ({
@@ -630,6 +614,21 @@ export class OrbitalFoundryApp {
       this.hangarMiniRaf = requestAnimationFrame(tickMini);
     }
 
+    (this.screenEl.querySelector('#btn-ship-prev') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      const nextIdx = (shipIdx - 1 + SHIP_FRAMES.length) % SHIP_FRAMES.length;
+      this.save.selectedShipId = SHIP_FRAMES[nextIdx].id;
+      persistSave(this.save);
+      this.renderHangar();
+    };
+    (this.screenEl.querySelector('#btn-ship-next') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      const nextIdx = (shipIdx + 1) % SHIP_FRAMES.length;
+      this.save.selectedShipId = SHIP_FRAMES[nextIdx].id;
+      persistSave(this.save);
+      this.renderHangar();
+    };
+
     this.screenEl.querySelectorAll<HTMLElement>('[data-coating]').forEach((b) => {
       b.onclick = () => {
         const cid = b.dataset.coating!;
@@ -637,7 +636,7 @@ export class OrbitalFoundryApp {
         if (!c) return;
         if (!isCoatingUnlocked(c, this.save)) {
           foleyAudio.playSwitchClick(false);
-          this.showToast(`${c.name} Coating unlocks via milestone: ${c.unlockHint}!`);
+          this.showToast(`${c.name}: ${c.unlockHint}`);
           return;
         }
         this.save.selectedCoatingId = cid;
@@ -658,6 +657,14 @@ export class OrbitalFoundryApp {
       };
     });
 
+    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
+      b.onclick = () => {
+        foleyAudio.playSwitchClick(false);
+        this.selectedMode = b.dataset.mode as GameMode;
+        this.renderHangar();
+      };
+    });
+
     const unlockBtn = this.screenEl.querySelector('#btn-unlock-ship') as HTMLButtonElement | null;
     if (unlockBtn) {
       unlockBtn.onclick = () => {
@@ -667,28 +674,34 @@ export class OrbitalFoundryApp {
           foleyAudio.playChipSnap();
           nativeBridge.haptic('heavy');
           persistSave(this.save);
-          this.showToast(`${ship.name} fabricated and ready for orbital flight!`);
+          this.showToast(`${ship.name} unlocked!`);
           this.renderHangar();
         }
       };
     }
 
-    (this.screenEl.querySelector('#btn-asc-dec') as HTMLButtonElement).onclick = () => {
-      if (this.save.selectedAscension > 1) {
-        this.save.selectedAscension--;
-        foleyAudio.playSwitchClick(false);
-        persistSave(this.save);
-        this.renderHangar();
-      }
-    };
-    (this.screenEl.querySelector('#btn-asc-inc') as HTMLButtonElement).onclick = () => {
-      if (this.save.selectedAscension < this.save.maxUnlockedAscension) {
-        this.save.selectedAscension++;
-        foleyAudio.playSwitchClick(false);
-        persistSave(this.save);
-        this.renderHangar();
-      }
-    };
+    const ascDec = this.screenEl.querySelector('#btn-asc-dec') as HTMLButtonElement | null;
+    if (ascDec) {
+      ascDec.onclick = () => {
+        if (this.save.selectedAscension > 1) {
+          this.save.selectedAscension--;
+          foleyAudio.playSwitchClick(false);
+          persistSave(this.save);
+          this.renderHangar();
+        }
+      };
+    }
+    const ascInc = this.screenEl.querySelector('#btn-asc-inc') as HTMLButtonElement | null;
+    if (ascInc) {
+      ascInc.onclick = () => {
+        if (this.save.selectedAscension < this.save.maxUnlockedAscension) {
+          this.save.selectedAscension++;
+          foleyAudio.playSwitchClick(false);
+          persistSave(this.save);
+          this.renderHangar();
+        }
+      };
+    }
 
     const resumeBtn = this.screenEl.querySelector('#btn-resume-run') as HTMLButtonElement | null;
     if (resumeBtn) {
@@ -698,38 +711,131 @@ export class OrbitalFoundryApp {
       };
     }
 
-    (this.screenEl.querySelector('#btn-launch-campaign') as HTMLButtonElement).onclick = () => {
-      this.startNewRun('orbit_campaign', this.save.selectedShipId, this.save.selectedAscension, (Date.now() & 0xffffffff) >>> 0);
-    };
-    (this.screenEl.querySelector('#btn-launch-daily') as HTMLButtonElement).onclick = () => {
-      const ds = getDailyTelemetrySeed();
-      this.showToast(`Daily Telemetry Seed ${ds.dateCode} loaded!`);
-      this.startNewRun('daily_seed', ds.shipId, Math.min(5, this.save.maxUnlockedAscension), ds.seed);
-    };
-    (this.screenEl.querySelector('#btn-launch-endless') as HTMLButtonElement).onclick = () => {
-      this.startNewRun('endless_orbit', this.save.selectedShipId, this.save.selectedAscension, (Date.now() & 0xffffffff) >>> 0);
-    };
-    (this.screenEl.querySelector('#btn-launch-rush') as HTMLButtonElement).onclick = () => {
-      this.showToast('BOSS RUSH: 180 Scrap loaded — wire your super-circuit before Boss 1!');
-      this.startNewRun('boss_rush', this.save.selectedShipId, this.save.selectedAscension, (Date.now() & 0xffffffff) >>> 0);
-    };
-    (this.screenEl.querySelector('#btn-remove-ads-shortcut') as HTMLButtonElement).onclick = () => {
-      foleyAudio.playSwitchClick(false);
-      this.openRemoveAdsModal();
-    };
+    const launchBtn = this.screenEl.querySelector('#btn-launch-selected') as HTMLButtonElement | null;
+    if (launchBtn) {
+      launchBtn.onclick = () => {
+        if (this.selectedMode === 'daily_seed') {
+          const ds = getDailyTelemetrySeed();
+          this.showToast(`Daily Seed ${ds.dateCode}`);
+          this.startNewRun('daily_seed', ds.shipId, Math.min(5, this.save.maxUnlockedAscension), ds.seed);
+        } else if (this.selectedMode === 'boss_rush') {
+          this.showToast('Boss Rush: 180 Scrap — wire before Boss 1!');
+          this.startNewRun('boss_rush', this.save.selectedShipId, this.save.selectedAscension, (Date.now() & 0xffffffff) >>> 0);
+        } else {
+          this.startNewRun(this.selectedMode, this.save.selectedShipId, this.save.selectedAscension, (Date.now() & 0xffffffff) >>> 0);
+        }
+      };
+    }
+
     (this.screenEl.querySelector('#btn-daily-modal') as HTMLButtonElement).onclick = () => {
       foleyAudio.playSwitchClick(false);
-      this.openDailyRewardsModal();
+      if (dailyReady) this.openDailyRewardsModal();
+      else this.openRemoveAdsModal();
     };
 
+    (this.screenEl.querySelector('#nav-tech') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      this.navigate('tech');
+    };
+    (this.screenEl.querySelector('#nav-missions') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      this.navigate('missions');
+    };
+    (this.screenEl.querySelector('#nav-manual') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      this.navigate('manual');
+    };
+    (this.screenEl.querySelector('#nav-settings') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      this.navigate('settings');
+    };
+    (this.screenEl.querySelector('#nav-about') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      this.navigate('about');
+    };
+  }
+
+  // ===========================================================================
+  // DEDICATED TECH TREE SCREEN (18-NODE PERMANENT UPGRADES — CLEAN & AIRY)
+  // ===========================================================================
+
+  private renderTechTree() {
+    const tech = computeTechBonuses(this.save);
+    const unlockedTech = new Set(this.save.unlockedTechNodes || []);
+    const branchCounts = {
+      propulsion: TECH_TREE.filter((n) => n.branch === 'propulsion' && unlockedTech.has(n.id)).length,
+      avionics: TECH_TREE.filter((n) => n.branch === 'avionics' && unlockedTech.has(n.id)).length,
+      logistics: TECH_TREE.filter((n) => n.branch === 'logistics' && unlockedTech.has(n.id)).length,
+    };
+    const branchNodes = TECH_TREE.filter((n) => n.branch === this.selectedTechBranch);
+
+    this.screenEl.innerHTML = `
+      <div class="hangar-bg"></div>
+      <div style="position:relative;z-index:2;display:flex;flex-direction:column;gap:8px;height:100%;min-height:0;">
+        <div class="hw-panel compact sub-header">
+          <div>
+            <div class="hw-kicker">TECH TREE (${unlockedTech.size}/18)</div>
+            <div style="font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--accent-cobalt);">SOLAR ${36 + tech.offlineRateBonus} Ti/h</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <div class="currency-pill">
+              <img src="./assets/sprites/pickup_titanium.png" alt="Ti" />
+              <span>${this.save.titaniumBank}</span>
+            </div>
+            <button class="hw-btn sm" id="btn-back-hangar">BACK</button>
+          </div>
+        </div>
+
+        <div class="hw-panel compact">
+          <div class="tech-branch-tabs" style="margin-bottom:0;">
+            <button class="tech-tab ${this.selectedTechBranch === 'propulsion' ? 'active' : ''}" data-tech-branch="propulsion">
+              HULL <span>${branchCounts.propulsion}/6</span>
+            </button>
+            <button class="tech-tab ${this.selectedTechBranch === 'avionics' ? 'active' : ''}" data-tech-branch="avionics">
+              AVIONICS <span>${branchCounts.avionics}/6</span>
+            </button>
+            <button class="tech-tab ${this.selectedTechBranch === 'logistics' ? 'active' : ''}" data-tech-branch="logistics">
+              SALVAGE <span>${branchCounts.logistics}/6</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="screen-scroll">
+          <div class="tech-tree-grid spacious-tech">
+            ${branchNodes
+              .map((node) => {
+                const isOwned = unlockedTech.has(node.id);
+                const prereqMet = !node.requires || unlockedTech.has(node.requires);
+                const canBuy = !isOwned && prereqMet && this.save.titaniumBank >= node.cost;
+                const stateCls = isOwned ? 'owned' : prereqMet ? (canBuy ? 'available' : 'locked-cost') : 'locked-pre';
+                return `
+                <button class="tech-node-card ${stateCls}" data-tech-buy="${node.id}" ${!canBuy ? 'disabled' : ''}>
+                  <div class="tech-node-top">
+                    <span class="tech-code">${node.code}</span>
+                    <span class="tech-cost">${isOwned ? 'DONE ✓' : prereqMet ? `${node.cost} Ti` : `LOCK`}</span>
+                  </div>
+                  <div class="tech-node-name">${node.name}</div>
+                  <div class="tech-node-desc">${node.summary}</div>
+                </button>
+              `;
+              })
+              .join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    (this.screenEl.querySelector('#btn-back-hangar') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      this.navigate('hangar');
+    };
     this.screenEl.querySelectorAll<HTMLButtonElement>('[data-tech-branch]').forEach((btn) => {
       btn.onclick = () => {
         this.selectedTechBranch = btn.dataset.techBranch as TechBranchId;
         foleyAudio.playSwitchClick(false);
-        this.renderHangar();
+        this.renderTechTree();
       };
     });
-
     this.screenEl.querySelectorAll<HTMLButtonElement>('[data-tech-buy]').forEach((btn) => {
       btn.onclick = () => {
         const id = btn.dataset.techBuy!;
@@ -744,11 +850,141 @@ export class OrbitalFoundryApp {
         foleyAudio.playFusionLock();
         nativeBridge.haptic('heavy');
         persistSave(this.save);
-        this.showToast(`Tech Unlocked: [${node.code}] ${node.name}!`);
-        this.renderHangar();
+        this.showToast(`Unlocked ${node.name}!`);
+        this.renderTechTree();
       };
     });
+  }
 
+  // ===========================================================================
+  // DEDICATED MISSIONS SCREEN (DAILY BOUNTIES + 7-DAY SUPPLY + 16 PATCHES)
+  // ===========================================================================
+
+  private renderMissions() {
+    const dailyReady = this.isDailyRewardReady();
+    const curDay = (this.save.dailyStreakDay % 7) + 1;
+    const bountiesReady = this.getClaimableBountiesCount();
+    const patchesReady = this.getClaimableAchievementCount();
+
+    this.screenEl.innerHTML = `
+      <div class="hangar-bg"></div>
+      <div style="position:relative;z-index:2;display:flex;flex-direction:column;gap:8px;height:100%;min-height:0;">
+        <div class="hw-panel compact sub-header">
+          <div>
+            <div class="hw-kicker">ORBITAL MISSIONS</div>
+            <h2 class="hw-title" style="font-size:15px;">CONTRACTS & PATCHES</h2>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <div class="currency-pill">
+              <img src="./assets/sprites/pickup_titanium.png" alt="Ti" />
+              <span>${this.save.titaniumBank}</span>
+            </div>
+            <button class="hw-btn sm" id="btn-back-hangar">BACK</button>
+          </div>
+        </div>
+
+        <div class="hw-panel compact">
+          <div class="mode-pill-bar" style="grid-template-columns:1fr 1fr;">
+            <button class="mode-pill ${this.missionsTab === 'bounties' ? 'active' : ''}" data-mtab="bounties">
+              BOUNTIES${bountiesReady > 0 ? ` (+${bountiesReady})` : ''}
+            </button>
+            <button class="mode-pill ${this.missionsTab === 'patches' ? 'active' : ''}" data-mtab="patches">
+              PATCHES (${this.save.claimedAchievements.length}/${ACHIEVEMENTS.length})${patchesReady > 0 ? ` ★` : ''}
+            </button>
+          </div>
+        </div>
+
+        <div class="screen-scroll" style="display:flex;flex-direction:column;gap:7px;">
+          ${
+            this.missionsTab === 'bounties'
+              ? `
+            <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div>
+                <div class="hw-kicker">7-DAY SUPPLY</div>
+                <div style="font-size:13px;font-weight:800;">DAY ${curDay} • +${DAILY_REWARDS[curDay - 1].titanium} Ti</div>
+              </div>
+              <button class="hw-btn sm ${dailyReady ? 'primary' : ''}" id="btn-open-daily">
+                ${dailyReady ? 'CLAIM ★' : 'VIEW'}
+              </button>
+            </div>
+
+            ${(this.save.activeBounties || [])
+              .map((ab) => {
+                const def = BOUNTIES_BY_ID[ab.id];
+                if (!def) return '';
+                const pct = Math.min(100, Math.round((ab.progress / def.target) * 100));
+                const done = ab.progress >= def.target;
+                return `
+                <div class="hw-panel compact bounty-card ${ab.claimed ? 'claimed' : done ? 'ready' : ''}">
+                  <div style="flex:1;min-width:0;">
+                    <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">${def.title}</div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <div class="hstat-track" style="flex:1;height:7px;"><div class="hstat-fill ${done ? 'spd' : 'hull'}" style="width:${pct}%;"></div></div>
+                      <span style="font-family:var(--font-mono);font-size:11px;font-weight:800;">${Math.min(ab.progress, def.target)}/${def.target}</span>
+                    </div>
+                  </div>
+                  ${
+                    ab.claimed
+                      ? `<span class="bounty-done-tag">DONE ✓</span>`
+                      : done
+                        ? `<button class="hw-btn sm primary" data-claim-bounty="${ab.id}">+${def.rewardTitanium}T</button>`
+                        : `<span style="font-family:var(--font-mono);font-size:11px;font-weight:800;color:var(--accent-orange);">+${def.rewardTitanium}T</span>`
+                  }
+                </div>
+              `;
+              })
+              .join('')}
+          `
+              : ACHIEVEMENTS.map((ach) => {
+                  const cur = this.save.stats[ach.statKey];
+                  const claimed = this.save.claimedAchievements.includes(ach.id);
+                  const ready = !claimed && cur >= ach.target;
+                  const pct = Math.min(100, Math.round((cur / ach.target) * 100));
+                  return `
+                  <div class="hw-panel compact" style="display:flex;align-items:center;gap:10px;">
+                    <div class="patch-medallion ${cur < ach.target ? 'locked' : ''}" style="background-position:${patchAtlasBgPos(ach.patchIndex)};"></div>
+                    <div style="flex:1;min-width:0;">
+                      <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">${ach.title}</div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <div class="hstat-track" style="flex:1;height:6px;"><div class="hstat-fill ${cur >= ach.target ? 'spd' : 'shd'}" style="width:${pct}%;"></div></div>
+                        <span style="font-family:var(--font-mono);font-size:10.5px;font-weight:800;color:var(--accent-cobalt);">${Math.min(cur, ach.target)}/${ach.target}</span>
+                      </div>
+                    </div>
+                    <div>
+                      ${
+                        claimed
+                          ? `<span style="font-family:var(--font-mono);font-size:10px;font-weight:800;color:#16a34a;">✓</span>`
+                          : ready
+                            ? `<button class="hw-btn sm primary" data-claim-ach="${ach.id}">+${ach.rewardTitanium}T</button>`
+                            : `<span style="font-family:var(--font-mono);font-size:10.5px;opacity:0.7;">+${ach.rewardTitanium}T</span>`
+                      }
+                    </div>
+                  </div>
+                `;
+                }).join('')
+          }
+        </div>
+      </div>
+    `;
+
+    (this.screenEl.querySelector('#btn-back-hangar') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(false);
+      this.navigate('hangar');
+    };
+    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-mtab]').forEach((b) => {
+      b.onclick = () => {
+        this.missionsTab = b.dataset.mtab as 'bounties' | 'patches';
+        foleyAudio.playSwitchClick(false);
+        this.renderMissions();
+      };
+    });
+    const openDaily = this.screenEl.querySelector('#btn-open-daily') as HTMLButtonElement | null;
+    if (openDaily) {
+      openDaily.onclick = () => {
+        foleyAudio.playSwitchClick(false);
+        this.openDailyRewardsModal();
+      };
+    }
     this.screenEl.querySelectorAll<HTMLButtonElement>('[data-claim-bounty]').forEach((btn) => {
       btn.onclick = () => {
         const bid = btn.dataset.claimBounty!;
@@ -760,34 +996,23 @@ export class OrbitalFoundryApp {
         foleyAudio.playFusionLock();
         nativeBridge.haptic('heavy');
         persistSave(this.save);
-        this.showToast(`Bounty Cleared: +${def.rewardTitanium} Foundry Titanium!`);
-        this.renderHangar();
+        this.showToast(`+${def.rewardTitanium} Titanium!`);
+        this.renderMissions();
       };
     });
-
-    (this.screenEl.querySelector('#nav-manual') as HTMLButtonElement).onclick = () => {
-      foleyAudio.playSwitchClick(false);
-      this.navigate('manual');
-    };
-    (this.screenEl.querySelector('#nav-ach') as HTMLButtonElement).onclick = () => {
-      foleyAudio.playSwitchClick(false);
-      this.navigate('achievements');
-    };
-    (this.screenEl.querySelector('#nav-settings') as HTMLButtonElement).onclick = () => {
-      foleyAudio.playSwitchClick(false);
-      this.navigate('settings');
-    };
-    (this.screenEl.querySelector('#nav-about') as HTMLButtonElement).onclick = () => {
-      foleyAudio.playSwitchClick(false);
-      this.navigate('about');
-    };
-    (this.screenEl.querySelector('#nav-share') as HTMLButtonElement).onclick = async () => {
-      foleyAudio.playSwitchClick(false);
-      const ok = await nativeBridge.shareApp();
-      if (ok && !nativeBridge.isAndroidNative) {
-        this.showToast('Telemetry invite link copied to clipboard!');
-      }
-    };
+    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-claim-ach]').forEach((b) => {
+      b.onclick = () => {
+        const ach = ACHIEVEMENTS.find((a) => a.id === b.dataset.claimAch);
+        if (!ach || this.save.claimedAchievements.includes(ach.id)) return;
+        this.save.claimedAchievements.push(ach.id);
+        this.save.titaniumBank += ach.rewardTitanium;
+        foleyAudio.playChipSnap();
+        nativeBridge.haptic('heavy');
+        persistSave(this.save);
+        this.showToast(`+${ach.rewardTitanium} Titanium!`);
+        this.renderMissions();
+      };
+    });
   }
 
   // ===========================================================================
@@ -1488,19 +1713,15 @@ export class OrbitalFoundryApp {
     backdrop.className = 'f7-modal-backdrop';
     backdrop.innerHTML = `
       <div class="f7-modal-card hw-panel">
-        <div class="hw-kicker">${dil.code} // ORBITAL TELEMETRY DILEMMA</div>
-        <h3 class="hw-title" style="margin:4px 0 6px;color:var(--accent-cobalt);">${dil.title}</h3>
-        <p class="justified-copy" style="font-size:11.5px;margin-bottom:10px;">${dil.narrative}</p>
-        <div style="display:flex;flex-direction:column;gap:7px;">
+        <div class="hw-kicker">${dil.code} // ANOMALY</div>
+        <h3 class="hw-title" style="margin:4px 0 12px;color:var(--accent-cobalt);">${dil.title}</h3>
+        <div style="display:flex;flex-direction:column;gap:8px;">
           ${dil.choices
             .map(
               (ch) => `
-            <button class="hw-btn" data-dil-pick="${ch.id}" style="min-height:58px;flex-direction:column;align-items:flex-start;text-align:left;padding:7px 10px;gap:2px;text-transform:none;letter-spacing:0;">
-              <div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <strong style="font-family:var(--font-display);font-size:12px;color:var(--accent-orange);">${ch.label}</strong>
-                <span class="tag-pill" style="background:#0f172a;color:#fde047;font-size:8px;">${ch.tag}</span>
-              </div>
-              <div style="font-size:10px;font-weight:400;color:var(--ink-secondary);line-height:1.22;">${ch.description}</div>
+            <button class="hw-btn" data-dil-pick="${ch.id}" style="min-height:52px;justify-content:space-between;text-align:left;padding:6px 10px;gap:8px;text-transform:none;letter-spacing:0;">
+              <strong style="font-family:var(--font-display);font-size:13px;color:var(--ink-primary);">${ch.label}</strong>
+              <span class="tag-pill" style="background:#0f172a;color:#fde047;font-size:9px;flex-shrink:0;">${ch.tag}</span>
             </button>
           `
             )
@@ -1525,7 +1746,7 @@ export class OrbitalFoundryApp {
         nativeBridge.haptic('heavy');
         saveActiveRun(run);
         backdrop.remove();
-        this.showToast(`Protocol Executed: ${pick.label} (${pick.tag})!`);
+        this.showToast(`${pick.label}: ${pick.tag}`);
         this.circuitBay?.refresh(false);
       };
     });
@@ -1545,20 +1766,17 @@ export class OrbitalFoundryApp {
     backdrop.className = 'f7-modal-backdrop';
     backdrop.innerHTML = `
       <div class="f7-modal-card hw-panel">
-        <div class="hw-kicker">STATION-CORE BOSS DISMANTLED</div>
-        <h3 class="hw-title" style="margin:4px 0 6px;color:var(--accent-gold);">SELECT BOSS TELEMETRY RELIC</h3>
-        <p class="justified-copy" style="font-size:11.5px;margin-bottom:10px;">
-          Choose one rule-changing golden Boss Relic extracted from the shattered station core. Its circuit modification remains active for the rest of this sortie.
-        </p>
+        <div class="hw-kicker">BOSS RELIC</div>
+        <h3 class="hw-title" style="margin:4px 0 12px;color:var(--accent-gold);">CHOOSE 1 UPGRADE</h3>
         <div style="display:flex;flex-direction:column;gap:8px;">
           ${choices
             .map(
               (r) => `
-            <button class="hw-btn" data-pick-boss="${r.id}" style="min-height:66px;justify-content:flex-start;text-align:left;gap:10px;padding:6px 10px;">
-              <div class="pcb-card-icon" style="width:44px;height:44px;margin:0;flex-shrink:0;background-position:${chipAtlasBgPos(r.iconIndex)};"></div>
+            <button class="hw-btn" data-pick-boss="${r.id}" style="min-height:62px;justify-content:flex-start;text-align:left;gap:10px;padding:6px 10px;">
+              <div class="pcb-card-icon" style="width:42px;height:42px;margin:0;flex-shrink:0;background-position:${chipAtlasBgPos(r.iconIndex)};"></div>
               <div style="flex:1;min-width:0;text-transform:none;letter-spacing:0;">
-                <div style="font-family:var(--font-display);font-size:12.5px;font-weight:700;color:var(--accent-orange);">[${r.code}] ${r.name}</div>
-                <div style="font-size:10.5px;font-weight:400;line-height:1.25;color:var(--ink-secondary);">${r.description}</div>
+                <div style="font-family:var(--font-display);font-size:13px;font-weight:700;color:var(--accent-orange);">${r.name}</div>
+                <div style="font-family:var(--font-mono);font-size:10px;font-weight:700;color:var(--ink-secondary);margin-top:2px;">${BOSS_RELIC_SHORT[r.id] || r.description}</div>
               </div>
             </button>
           `
@@ -1578,7 +1796,7 @@ export class OrbitalFoundryApp {
         nativeBridge.haptic('heavy');
         saveActiveRun(run);
         backdrop.remove();
-        this.showToast(`Boss Relic installed: ${choices.find((c) => c.id === rid)?.name}!`);
+        this.showToast(`Relic: ${choices.find((c) => c.id === rid)?.name}`);
         this.circuitBay?.refresh();
         if (run.pendingDilemmaId) {
           this.openDilemmaModal(run);
@@ -1597,34 +1815,27 @@ export class OrbitalFoundryApp {
       <div class="hangar-bg"></div>
       <div style="position:relative;z-index:2;display:flex;flex-direction:column;justify-content:center;gap:10px;height:100%;">
         <div class="hw-panel" style="text-align:center;">
-          <div class="hw-kicker">${d.outcome === 'victory' ? 'ORBIT SECURED // MISSION COMPLETE' : 'HULL INTEGRITY BREACHED // TELEMETRY SAVED'}</div>
-          <h2 class="hw-title" style="font-size:22px;margin:6px 0 8px;color:${d.outcome === 'victory' ? 'var(--accent-cobalt)' : 'var(--accent-orange)'};">
-            ${d.outcome === 'victory' ? 'SORTIE VICTORY' : 'ORBITAL RECOVERY'}
+          <div class="hw-kicker">${d.outcome === 'victory' ? 'ORBIT SECURED' : 'TELEMETRY RECOVERED'}</div>
+          <h2 class="hw-title" style="font-size:24px;margin:4px 0 12px;color:${d.outcome === 'victory' ? 'var(--accent-cobalt)' : 'var(--accent-orange)'};">
+            ${d.outcome === 'victory' ? 'SORTIE VICTORY' : 'RUN COMPLETE'}
           </h2>
-          <p class="justified-copy" style="margin-bottom:12px;">
-            ${
-              d.outcome === 'victory'
-                ? 'Your engineered spacecraft avionics bus neutralized all orbital hazards and dismantled the Station-Core Bosses. Harvested Titanium has been transferred to your Hangar Foundry vault.'
-                : 'Autonomous recovery drones retrieved your spacecraft flight recorder and remaining salvage from orbit. Upgrade your Hangar Foundry frames and refine your circuit wiring before the next launch.'
-            }
-          </p>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px;font-family:var(--font-mono);font-size:11px;">
-            <div style="padding:8px;background:var(--bg-recess);border-radius:6px;">
-              <div style="opacity:.7;">WAVE REACHED</div>
-              <div style="font-size:16px;font-weight:900;">${d.waveReached}</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;font-family:var(--font-mono);font-size:11px;">
+            <div style="padding:10px;background:var(--bg-recess);border-radius:7px;">
+              <div style="opacity:.7;font-size:9.5px;">WAVE</div>
+              <div style="font-size:20px;font-weight:900;">${d.waveReached}</div>
             </div>
-            <div style="padding:8px;background:var(--bg-recess);border-radius:6px;">
-              <div style="opacity:.7;">FOUNDRY TITANIUM</div>
-              <div style="font-size:16px;font-weight:900;color:var(--accent-orange);">+${d.metaTitaniumEarned}</div>
+            <div style="padding:10px;background:var(--bg-recess);border-radius:7px;">
+              <div style="opacity:.7;font-size:9.5px;">TITANIUM</div>
+              <div style="font-size:20px;font-weight:900;color:var(--accent-orange);">+${d.metaTitaniumEarned}</div>
             </div>
-            <div style="padding:8px;background:var(--bg-recess);border-radius:6px;">
-              <div style="opacity:.7;">PULSES ROUTED</div>
-              <div style="font-size:15px;font-weight:900;">${d.pulsesRouted}</div>
+            <div style="padding:10px;background:var(--bg-recess);border-radius:7px;">
+              <div style="opacity:.7;font-size:9.5px;">PULSES</div>
+              <div style="font-size:17px;font-weight:900;">${d.pulsesRouted}</div>
             </div>
-            <div style="padding:8px;background:var(--bg-recess);border-radius:6px;">
-              <div style="opacity:.7;">MEGA DISCHARGES</div>
-              <div style="font-size:15px;font-weight:900;color:var(--accent-gold);">${d.megaDischarges}</div>
+            <div style="padding:10px;background:var(--bg-recess);border-radius:7px;">
+              <div style="opacity:.7;font-size:9.5px;">MEGA SURGES</div>
+              <div style="font-size:17px;font-weight:900;color:var(--accent-gold);">${d.megaDischarges}</div>
             </div>
           </div>
 
@@ -1638,14 +1849,14 @@ export class OrbitalFoundryApp {
               if (tot <= 0) return '';
               return `
                 <div class="dps-breakdown-box">
-                  <div class="hw-kicker" style="margin-bottom:5px;text-align:left;">WEAPON DPS TELEMETRY BREAKDOWN</div>
+                  <div class="hw-kicker" style="margin-bottom:5px;text-align:left;">DAMAGE SHARE</div>
                   ${entries
                     .map(([name, val], idx) => {
                       const pct = Math.max(1, Math.round((val / tot) * 100));
                       const fillCls = idx === 0 ? 'hull' : idx === 1 ? 'shd' : 'spd';
                       return `
                       <div class="dps-bar-row">
-                        <div class="dps-bar-head"><span>${name}</span><strong>${pct}% (${val})</strong></div>
+                        <div class="dps-bar-head"><span>${name}</span><strong>${pct}%</strong></div>
                         <div class="hstat-track"><div class="hstat-fill ${fillCls}" style="width:${pct}%;"></div></div>
                       </div>
                     `;
@@ -1658,15 +1869,15 @@ export class OrbitalFoundryApp {
 
           ${
             d.ascensionUnlocked
-              ? `<div style="padding:8px;margin-bottom:10px;border-radius:6px;background:rgba(24,88,184,0.14);font-family:var(--font-mono);font-size:11px;font-weight:800;color:var(--accent-cobalt);">★ ORBIT THREAT ASCENSION A-${this.save.maxUnlockedAscension} UNLOCKED!</div>`
+              ? `<div style="padding:8px;margin-bottom:10px;border-radius:6px;background:rgba(24,88,184,0.14);font-family:var(--font-mono);font-size:11px;font-weight:800;color:var(--accent-cobalt);">★ THREAT A-${this.save.maxUnlockedAscension} UNLOCKED</div>`
               : ''
           }
 
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            <button class="hw-btn primary" id="btn-debrief-hangar" style="width:100%;">RETURN TO HANGAR</button>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            <button class="hw-btn primary" id="btn-debrief-hangar" style="width:100%;min-height:46px;">HANGAR</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-              <button class="hw-btn sm" id="btn-blueprint-card">BLUEPRINT CARD</button>
-              <button class="hw-btn sm" id="btn-debrief-share">SHARE SCORE</button>
+              <button class="hw-btn sm" id="btn-blueprint-card">BLUEPRINT</button>
+              <button class="hw-btn sm" id="btn-debrief-share">SHARE</button>
             </div>
           </div>
         </div>
@@ -1723,8 +1934,36 @@ export class OrbitalFoundryApp {
   }
 
   // ===========================================================================
-  // AVIONICS ENGINEERING MANUAL (252 ITEMS — SEARCHABLE + JUSTIFIED)
+  // AVIONICS ENGINEERING MANUAL (252 ITEMS — ICON-FIRST, TAP FOR FULL SPEC)
   // ===========================================================================
+
+  private openManualItemModal(item: ItemDef) {
+    const pills = formatChipStatPills(item);
+    const backdrop = document.createElement('div');
+    backdrop.className = 'f7-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="f7-modal-card hw-panel">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;">
+          <div class="pcb-card-icon" style="width:54px;height:54px;margin:0;flex-shrink:0;background-position:${chipAtlasBgPos(item.iconIndex)};"></div>
+          <div style="min-width:0;">
+            <div class="hw-kicker">${item.code} • ${item.rarity.toUpperCase()} • ${item.cost}T</div>
+            <h3 class="hw-title" style="font-size:16px;margin:2px 0 4px;">${item.name}</h3>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              ${pills.map((p) => `<span class="cb-stat-pill">${p}</span>`).join('')}
+              ${item.tags.map((t) => `<span class="tag-pill" style="background:${SYNERGY_INFO[t].color};font-size:8.5px;">${SYNERGY_INFO[t].shortCode}</span>`).join('')}
+            </div>
+          </div>
+        </div>
+        <p class="justified-copy" style="font-size:12px;margin-bottom:12px;">${item.description}</p>
+        <button class="hw-btn primary" id="man-item-close" style="width:100%;">CLOSE</button>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+    (backdrop.querySelector('#man-item-close') as HTMLButtonElement).onclick = () => backdrop.remove();
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop) backdrop.remove();
+    };
+  }
 
   private renderManual() {
     const counts = getCatalogCounts();
@@ -1738,27 +1977,25 @@ export class OrbitalFoundryApp {
     });
 
     this.screenEl.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;">
-        <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;">
+      <div class="hangar-bg"></div>
+      <div style="position:relative;z-index:2;display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;">
+        <div class="hw-panel compact sub-header">
           <div>
-            <div class="hw-kicker">AVIONICS ENGINEERING MANUAL</div>
-            <h2 class="hw-title" style="font-size:15px;">${counts.total} HARDWARE MODULES (${this.save.discoveredItemIds.length} LOGGED)</h2>
+            <div class="hw-kicker">MANUAL</div>
+            <h2 class="hw-title" style="font-size:15px;">${this.save.discoveredItemIds.length} / ${counts.total} MODULES</h2>
           </div>
           <button class="hw-btn sm" id="btn-back-hangar">BACK</button>
         </div>
 
         <div class="hw-panel compact">
-          <p class="justified-copy" style="font-size:11px;margin-bottom:6px;">
-            Every spacecraft operates on live deterministic pulse routing. Mount Reactors on CORE bays (+25% pulse rate) and Weapons on POD hardpoints (+35% damage, +1 pierce). Pushing heat into the 70%–95% Redline Sweet Spot activates +45% Thermal Overdrive, while identical chips fuse up to Level 3.
-          </p>
-          <input id="manual-search" type="search" value="${this.manualSearch}" placeholder="Search 252 chips, weapons, tags..."
+          <input id="manual-search" type="search" value="${this.manualSearch}" placeholder="Search 252 modules..."
             style="width:100%;padding:7px 10px;border-radius:6px;border:1.5px solid var(--border-subtle);background:var(--bg-surface);color:var(--ink-primary);font-family:var(--font-mono);font-size:12px;margin-bottom:6px;" />
           <div style="display:flex;gap:4px;overflow-x:auto;padding-bottom:2px;">
-            <button class="hw-btn sm ${this.manualFilter === 'all' ? 'primary' : ''}" data-cat="all">ALL (${counts.total})</button>
+            <button class="hw-btn sm ${this.manualFilter === 'all' ? 'primary' : ''}" data-cat="all">ALL</button>
             ${(Object.keys(CATEGORY_LABELS) as ItemCategory[])
               .map(
                 (cat) =>
-                  `<button class="hw-btn sm ${this.manualFilter === cat ? 'primary' : ''}" data-cat="${cat}">${CATEGORY_LABELS[cat].split(' ')[0]} (${counts[cat]})</button>`
+                  `<button class="hw-btn sm ${this.manualFilter === cat ? 'primary' : ''}" data-cat="${cat}">${CATEGORY_LABELS[cat].split(' ')[0]}</button>`
               )
               .join('')}
           </div>
@@ -1771,24 +2008,23 @@ export class OrbitalFoundryApp {
               .map((item) => {
                 const known = this.save.discoveredItemIds.includes(item.id);
                 return `
-                <div class="manual-item-card">
-                  <div style="display:flex;align-items:center;gap:6px;">
+                <button class="manual-item-card manual-card-btn" data-manual-id="${item.id}">
+                  <div style="display:flex;align-items:center;gap:7px;width:100%;">
                     <div class="pcb-card-icon" style="width:38px;height:38px;margin:0;flex-shrink:0;background-position:${chipAtlasBgPos(item.iconIndex)};"></div>
-                    <div style="min-width:0;">
-                      <div style="font-family:var(--font-mono);font-size:9px;color:var(--accent-cobalt);font-weight:800;">${item.code} • ${item.rarity.toUpperCase()}${known ? ' ✓' : ''}</div>
-                      <div style="font-size:11px;font-weight:800;line-height:1.15;">${item.name}</div>
+                    <div style="min-width:0;text-align:left;">
+                      <div style="font-family:var(--font-mono);font-size:9px;color:var(--accent-cobalt);font-weight:800;">${item.code}${known ? ' ✓' : ''}</div>
+                      <div style="font-size:11.5px;font-weight:800;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${item.name}</div>
                     </div>
                   </div>
-                  <div style="display:flex;gap:3px;flex-wrap:wrap;">
-                    ${item.tags.map((t) => `<span class="tag-pill" style="background:${SYNERGY_INFO[t].color};font-size:8px;">${t}</span>`).join('')}
+                  <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;">
+                    <span class="cb-stat-pill">${formatChipStatBadge(item)}</span>
+                    <span class="tag-pill" style="background:${SYNERGY_INFO[item.tags[0]].color};font-size:8px;">${SYNERGY_INFO[item.tags[0]].shortCode}</span>
                   </div>
-                  <p class="justified-copy" style="font-size:10.5px;">${item.description}</p>
-                </div>
+                </button>
               `;
               })
               .join('')}
           </div>
-          ${filtered.length > 120 ? `<div style="text-align:center;font-family:var(--font-mono);font-size:10px;padding:10px;opacity:0.75;">Showing first 120 of ${filtered.length} modules — filter by category or search to narrow down.</div>` : ''}
         </div>
       </div>
     `;
@@ -1804,6 +2040,15 @@ export class OrbitalFoundryApp {
         this.renderManual();
       };
     });
+    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-manual-id]').forEach((b) => {
+      b.onclick = () => {
+        const item = ITEMS_BY_ID[b.dataset.manualId!];
+        if (item) {
+          foleyAudio.playSwitchClick(false);
+          this.openManualItemModal(item);
+        }
+      };
+    });
     const searchEl = this.screenEl.querySelector('#manual-search') as HTMLInputElement;
     searchEl.oninput = () => {
       this.manualSearch = searchEl.value;
@@ -1816,157 +2061,74 @@ export class OrbitalFoundryApp {
     };
   }
 
-  private renderAchievements() {
-    this.screenEl.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;">
-        <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;">
-          <div>
-            <div class="hw-kicker">ORBITAL COMMENDATIONS</div>
-            <h2 class="hw-title" style="font-size:15px;">MISSION PATCHES (${this.save.claimedAchievements.length}/${ACHIEVEMENTS.length})</h2>
-          </div>
-          <button class="hw-btn sm" id="btn-back-hangar">BACK</button>
-        </div>
-
-        <div class="screen-scroll" style="display:flex;flex-direction:column;gap:6px;">
-          ${ACHIEVEMENTS.map((ach) => {
-            const cur = this.save.stats[ach.statKey];
-            const claimed = this.save.claimedAchievements.includes(ach.id);
-            const ready = !claimed && cur >= ach.target;
-            const pct = Math.min(100, Math.round((cur / ach.target) * 100));
-            return `
-              <div class="hw-panel compact" style="display:flex;align-items:center;gap:10px;">
-                <div class="patch-medallion ${cur < ach.target ? 'locked' : ''}" style="background-position:${patchAtlasBgPos(ach.patchIndex)};"></div>
-                <div style="flex:1;min-width:0;">
-                  <div style="font-size:12px;font-weight:800;">${ach.title}</div>
-                  <div style="font-size:10.5px;color:var(--ink-secondary);margin-bottom:4px;">${ach.description}</div>
-                  <div style="font-family:var(--font-mono);font-size:10px;color:var(--accent-cobalt);">${Math.min(cur, ach.target)} / ${ach.target} (${pct}%)</div>
-                </div>
-                <div>
-                  ${
-                    claimed
-                      ? `<span style="font-family:var(--font-mono);font-size:10px;font-weight:800;color:#16a34a;">CLAIMED</span>`
-                      : ready
-                        ? `<button class="hw-btn sm primary" data-claim-ach="${ach.id}">+${ach.rewardTitanium}T</button>`
-                        : `<span style="font-family:var(--font-mono);font-size:10px;opacity:0.65;">+${ach.rewardTitanium}T</span>`
-                  }
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      </div>
-    `;
-
-    (this.screenEl.querySelector('#btn-back-hangar') as HTMLButtonElement).onclick = () => {
-      foleyAudio.playSwitchClick(false);
-      this.navigate('hangar');
-    };
-    this.screenEl.querySelectorAll<HTMLButtonElement>('[data-claim-ach]').forEach((b) => {
-      b.onclick = () => {
-        const ach = ACHIEVEMENTS.find((a) => a.id === b.dataset.claimAch);
-        if (!ach || this.save.claimedAchievements.includes(ach.id)) return;
-        this.save.claimedAchievements.push(ach.id);
-        this.save.titaniumBank += ach.rewardTitanium;
-        foleyAudio.playChipSnap();
-        nativeBridge.haptic('heavy');
-        persistSave(this.save);
-        this.showToast(`Patch unlocked! +${ach.rewardTitanium} Titanium added to Hangar Bank.`);
-        this.renderAchievements();
-      };
-    });
-  }
-
   private renderSettings() {
     const s = this.save.settings;
     this.screenEl.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;">
-        <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;">
+      <div class="hangar-bg"></div>
+      <div style="position:relative;z-index:2;display:flex;flex-direction:column;gap:8px;height:100%;min-height:0;">
+        <div class="hw-panel compact sub-header">
           <div>
-            <div class="hw-kicker">FLIGHT-DECK CONFIGURATION</div>
-            <h2 class="hw-title" style="font-size:15px;">SETTINGS & TELEMETRY</h2>
+            <div class="hw-kicker">SYSTEM</div>
+            <h2 class="hw-title" style="font-size:15px;">SETTINGS</h2>
           </div>
           <button class="hw-btn sm" id="btn-back-hangar">BACK</button>
         </div>
 
         <div class="screen-scroll" style="display:flex;flex-direction:column;gap:8px;">
           <div class="hw-panel compact">
-            <div class="hw-kicker" style="margin-bottom:4px;">VISUAL THEME & ACCESSIBILITY</div>
+            <div class="hw-kicker" style="margin-bottom:4px;">DISPLAY & CONTROLS</div>
             <div class="setting-row">
-              <div>
-                <div style="font-size:13px;font-weight:800;">Dark Mode (Eclipse Telemetry)</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Default is Light Mode sunlit orbital bay</div>
-              </div>
+              <div class="setting-label">Dark Mode</div>
               <button class="hw-rocker ${s.theme === 'dark' ? 'is-on' : ''}" id="tog-theme" aria-label="Toggle Dark Mode"></button>
             </div>
             <div class="setting-row">
-              <div>
-                <div style="font-size:13px;font-weight:800;">Reduced Flash & Hatch Motion</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Dampens screen shake & bulkhead wipe</div>
-              </div>
+              <div class="setting-label">Reduced Flash</div>
               <button class="hw-rocker ${s.reducedFlash ? 'is-on' : ''}" id="tog-flash" aria-label="Toggle Reduced Flash"></button>
             </div>
-          </div>
-
-          <div class="hw-panel compact">
-            <div class="hw-kicker" style="margin-bottom:4px;">MOBILE FLIGHT ERGONOMICS</div>
             <div class="setting-row">
-              <div>
-                <div style="font-size:13px;font-weight:800;">Thumb Lift Offset (+28px)</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Keeps ship hitbox visible above your thumb</div>
-              </div>
+              <div class="setting-label">Thumb Lift (+28px)</div>
               <button class="hw-rocker ${s.thumbOffset !== false ? 'is-on' : ''}" id="tog-thumb" aria-label="Toggle Thumb Lift Offset"></button>
             </div>
             <div class="setting-row">
-              <div>
-                <div style="font-size:13px;font-weight:800;">Touch Sensitivity</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Flight steering drag responsiveness</div>
-              </div>
+              <div class="setting-label">Steering Speed</div>
               <div style="display:flex;align-items:center;gap:5px;">
                 <button class="hw-btn sm" id="sens-dec">−</button>
-                <span style="font-family:var(--font-mono);font-size:11px;font-weight:800;min-width:34px;text-align:center;">${(s.touchSensitivity ?? 1.15).toFixed(2)}×</span>
+                <span style="font-family:var(--font-mono);font-size:12px;font-weight:800;min-width:38px;text-align:center;">${(s.touchSensitivity ?? 1.15).toFixed(2)}×</span>
                 <button class="hw-btn sm" id="sens-inc">+</button>
               </div>
             </div>
           </div>
 
           <div class="hw-panel compact">
-            <div class="hw-kicker" style="margin-bottom:4px;">AEROSPACE FOLEY AUDIO (ZERO MUSIC)</div>
+            <div class="hw-kicker" style="margin-bottom:4px;">AUDIO (ZERO MUSIC)</div>
             <div class="setting-row">
-              <div>
-                <div style="font-size:13px;font-weight:800;">Mechanical Foley SFX</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Switches, hatches, RCS, railguns & capacitors</div>
-              </div>
+              <div class="setting-label">Mechanical SFX</div>
               <button class="hw-rocker ${s.sfxEnabled ? 'is-on' : ''}" id="tog-sfx" aria-label="Toggle SFX"></button>
             </div>
             <div class="setting-row">
-              <div>
-                <div style="font-size:13px;font-weight:800;">Cabin Cooling-Fan Ambient</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Quiet non-musical avionics rack airflow</div>
-              </div>
+              <div class="setting-label">Cabin Fan Ambience</div>
               <button class="hw-rocker ${s.ambientEnabled ? 'is-on' : ''}" id="tog-amb" aria-label="Toggle Cabin Ambient"></button>
             </div>
             <div class="setting-row">
-              <div>
-                <div style="font-size:13px;font-weight:800;">Tactile Haptics</div>
-                <div style="font-size:11px;color:var(--ink-muted);">Switch snaps & Mega-Discharge pulses</div>
-              </div>
+              <div class="setting-label">Haptics</div>
               <button class="hw-rocker ${s.hapticsEnabled ? 'is-on' : ''}" id="tog-hap" aria-label="Toggle Haptics"></button>
             </div>
           </div>
 
           <div class="hw-panel compact">
-            <div class="hw-kicker" style="margin-bottom:6px;">GOOGLE PLAY LICENSING & SUPPORT</div>
+            <div class="hw-kicker" style="margin-bottom:6px;">STORE & SUPPORT</div>
             <div style="display:flex;flex-direction:column;gap:6px;">
               <button class="hw-btn primary" id="btn-buy-remove-ads" ${this.save.removeAdsOwned ? 'disabled' : ''}>
                 ${this.save.removeAdsOwned ? 'REMOVE ADS ACTIVE ✓' : `REMOVE ADS — ${IAP_CONFIG.removeAdsPriceUsd}`}
               </button>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                <button class="hw-btn sm" id="btn-restore">RESTORE PURCHASES</button>
-                <button class="hw-btn sm" id="btn-privacy">PRIVACY POLICY</button>
+                <button class="hw-btn sm" id="btn-restore">RESTORE IAP</button>
+                <button class="hw-btn sm" id="btn-privacy">PRIVACY</button>
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                <button class="hw-btn sm" id="btn-rate">RATE ON PLAY</button>
-                <button class="hw-btn sm" id="btn-replay-onboard">TUTORIAL BRIEF</button>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <button class="hw-btn sm" id="btn-rate">RATE</button>
+                <button class="hw-btn sm" id="btn-share-set">SHARE</button>
+                <button class="hw-btn sm" id="btn-replay-onboard">GUIDE</button>
               </div>
             </div>
           </div>
@@ -2051,8 +2213,12 @@ export class OrbitalFoundryApp {
       foleyAudio.playSwitchClick(false);
       void nativeBridge.rateApp();
     };
+    (this.screenEl.querySelector('#btn-share-set') as HTMLButtonElement).onclick = async () => {
+      foleyAudio.playSwitchClick(false);
+      const ok = await nativeBridge.shareApp();
+      if (ok && !nativeBridge.isAndroidNative) this.showToast('Share link copied!');
+    };
     (this.screenEl.querySelector('#btn-replay-onboard') as HTMLButtonElement).onclick = () => {
-      this.onboardingStep = 0;
       this.openOnboardingModal();
     };
   }
@@ -2108,71 +2274,59 @@ export class OrbitalFoundryApp {
   }
 
   private openOnboardingModal() {
-    const slides = [
-      {
-        kicker: 'BRIEFING 1 / 3 — ORBITAL STEERING & SURGE',
-        title: 'Sunlit Precision Flight',
-        body: 'Glide one thumb anywhere across the orbital arena to steer your unmanned ceramic spacecraft through escalating waves of rogue probes, iron asteroids, and multi-part Station-Core Bosses. When your SURGE VENT switch hits 100%, tap it to unleash a full Mega-Volley and Cryo EMP bullet wipe.',
-      },
-      {
-        kicker: 'BRIEFING 2 / 3 — LIVE DRAG-AND-WIRE BUS',
-        title: 'Engineer Your Avionics Grid',
-        body: 'Between waves, drag or tap modules across your machined aluminum backplane. Place Reactors on CORE bays (+25% pulse rate) and Weapons on POD hardpoints (+35% damage), balance heat near the 70%–95% Redline Sweet Spot (+45% power), and fuse identical chips up to Level 3.',
-      },
-      {
-        kicker: 'BRIEFING 3 / 3 — BOSS RELICS & FOUNDRY',
-        title: 'Six Frames & 252 Modules',
-        body: 'Shatter Station-Core Bosses on Waves 5 and 10 to claim rule-changing golden Boss Telemetry Relics, choose strategic orbital sector routes between waves, unlock six distinct Spacecraft Frames, and claim daily orbital supplies and passive Solar Collector Titanium.',
-      },
-    ];
-
-    const renderSlide = () => {
-      const sl = slides[this.onboardingStep];
-      const existing = document.querySelector('#modal-onboarding');
-      if (existing) existing.remove();
-      const backdrop = document.createElement('div');
-      backdrop.id = 'modal-onboarding';
-      backdrop.className = 'f7-modal-backdrop';
-      backdrop.innerHTML = `
-        <div class="f7-modal-card hw-panel">
-          <div style="text-align:center;margin-bottom:8px;">
-            <img src="./assets/brand/app_icon_192.png" alt="Orbital Foundry" style="width:62px;height:62px;border-radius:14px;box-shadow:0 4px 12px rgba(0,0,0,0.3);" />
-          </div>
-          <div class="hw-kicker" style="justify-content:center;width:100%;">${sl.kicker}</div>
-          <h3 class="hw-title" style="text-align:center;margin:4px 0 10px;">${sl.title}</h3>
-          <p class="justified-copy" style="margin-bottom:14px;">${sl.body}</p>
-          <div style="display:flex;gap:8px;">
-            ${this.onboardingStep > 0 ? `<button class="hw-btn" id="ob-prev" style="flex:1;">BACK</button>` : ''}
-            <button class="hw-btn primary" id="ob-next" style="flex:2;">
-              ${this.onboardingStep < slides.length - 1 ? 'NEXT BRIEFING ▶' : 'ENTER HANGAR ▶'}
-            </button>
+    const existing = document.querySelector('#modal-onboarding');
+    if (existing) existing.remove();
+    const backdrop = document.createElement('div');
+    backdrop.id = 'modal-onboarding';
+    backdrop.className = 'f7-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="f7-modal-card hw-panel" style="max-width:360px;">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+          <img src="./assets/brand/app_icon_192.png" alt="Orbital Foundry" style="width:48px;height:48px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.32);" />
+          <div>
+            <div class="hw-kicker">QUICK FLIGHT GUIDE</div>
+            <h3 class="hw-title" style="font-size:18px;">ORBITAL FOUNDRY</h3>
           </div>
         </div>
-      `;
-      document.body.appendChild(backdrop);
 
-      const prevBtn = backdrop.querySelector('#ob-prev') as HTMLButtonElement | null;
-      if (prevBtn) {
-        prevBtn.onclick = () => {
-          this.onboardingStep--;
-          foleyAudio.playSwitchClick(false);
-          renderSlide();
-        };
-      }
-      (backdrop.querySelector('#ob-next') as HTMLButtonElement).onclick = () => {
-        foleyAudio.playSwitchClick(true);
-        if (this.onboardingStep < slides.length - 1) {
-          this.onboardingStep++;
-          renderSlide();
-        } else {
-          this.save.onboardingComplete = true;
-          persistSave(this.save);
-          backdrop.remove();
-          if (this.isDailyRewardReady()) this.openDailyRewardsModal();
-        }
-      };
+        <div class="onboard-icon-list">
+          <div class="onboard-row">
+            <span class="onboard-badge orange">${UI_SVG.steer}</span>
+            <div>
+              <strong>DRAG TO STEER</strong>
+              <span>1-thumb flight • Weapons auto-fire</span>
+            </div>
+          </div>
+          <div class="onboard-row">
+            <span class="onboard-badge cobalt">${UI_SVG.wire}</span>
+            <div>
+              <strong>WIRE CIRCUIT</strong>
+              <span>Link Core → Weapons • Fuse L2/L3</span>
+            </div>
+          </div>
+          <div class="onboard-row">
+            <span class="onboard-badge gold">${UI_SVG.surge}</span>
+            <div>
+              <strong>TAP SURGE</strong>
+              <span>50% Cryo-Dash • 100% Full EMP</span>
+            </div>
+          </div>
+        </div>
+
+        <button class="hw-btn primary" id="ob-play" style="width:100%;min-height:48px;font-size:15px;margin-top:14px;">
+          PLAY NOW ▶
+        </button>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    (backdrop.querySelector('#ob-play') as HTMLButtonElement).onclick = () => {
+      foleyAudio.playSwitchClick(true);
+      this.save.onboardingComplete = true;
+      persistSave(this.save);
+      backdrop.remove();
+      if (this.isDailyRewardReady()) this.openDailyRewardsModal();
     };
-    renderSlide();
   }
 
   private openDailyRewardsModal() {
@@ -2184,11 +2338,8 @@ export class OrbitalFoundryApp {
     backdrop.className = 'f7-modal-backdrop';
     backdrop.innerHTML = `
       <div class="f7-modal-card hw-panel">
-        <div class="hw-kicker">7-DAY ORBITAL SUPPLY MANIFEST</div>
-        <h3 class="hw-title" style="margin:4px 0 8px;">DAILY REWARDS</h3>
-        <p class="justified-copy" style="font-size:11.5px;margin-bottom:10px;">
-          Check in daily to receive Foundry Titanium crates for unlocking new Spacecraft Frames and permanent Hangar upgrades.
-        </p>
+        <div class="hw-kicker">7-DAY SUPPLY</div>
+        <h3 class="hw-title" style="margin:3px 0 12px;">DAILY REWARDS</h3>
         <div class="daily-grid" style="margin-bottom:12px;">
           ${DAILY_REWARDS.map((d, idx) => {
             const cls = [
@@ -2202,7 +2353,7 @@ export class OrbitalFoundryApp {
             return `
               <div class="${cls}">
                 <div style="font-size:9px;opacity:.75;">DAY ${d.day}</div>
-                <div style="font-size:14px;font-weight:900;color:var(--accent-orange);">+${d.titanium}T</div>
+                <div style="font-size:15px;font-weight:900;color:var(--accent-orange);">+${d.titanium}T</div>
               </div>
             `;
           }).join('')}
@@ -2210,12 +2361,12 @@ export class OrbitalFoundryApp {
         ${
           canClaim
             ? `
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            <button class="hw-btn primary" id="dr-claim-2x">CLAIM 2X (+${reward.titanium * 2} Ti) — WATCH AD</button>
-            <button class="hw-btn" id="dr-claim-1x">CLAIM +${reward.titanium} TITANIUM</button>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            <button class="hw-btn primary" id="dr-claim-2x">CLAIM 2X (+${reward.titanium * 2} Ti) • AD</button>
+            <button class="hw-btn" id="dr-claim-1x">CLAIM +${reward.titanium} Ti</button>
           </div>
         `
-            : `<button class="hw-btn" id="dr-close" style="width:100%;">TODAY'S SUPPLY CLAIMED — CLOSE</button>`
+            : `<button class="hw-btn" id="dr-close" style="width:100%;">CLOSE</button>`
         }
       </div>
     `;
@@ -2230,8 +2381,9 @@ export class OrbitalFoundryApp {
       foleyAudio.playChipSnap();
       nativeBridge.haptic('heavy');
       backdrop.remove();
-      this.showToast(`Claimed +${amt} Foundry Titanium!`);
+      this.showToast(`+${amt} Titanium!`);
       if (this.currentView === 'hangar') this.renderHangar();
+      if (this.currentView === 'missions') this.renderMissions();
     };
 
     const c1 = backdrop.querySelector('#dr-claim-1x') as HTMLButtonElement | null;
@@ -2255,18 +2407,18 @@ export class OrbitalFoundryApp {
     const backdrop = document.createElement('div');
     backdrop.className = 'f7-modal-backdrop';
     backdrop.innerHTML = `
-      <div class="f7-modal-card hw-panel" style="text-align:center;">
-        <div class="hw-kicker">ORBITAL SOLAR COLLECTOR REPORT</div>
-        <h3 class="hw-title" style="margin:4px 0 8px;">OFFLINE SALVAGE READY</h3>
-        <p class="justified-copy" style="margin-bottom:10px;">
-          While your flight deck stood on standby for <strong>${durTxt}</strong>, your autonomous Orbital Solar Collector harvested Titanium at ${summary.ratePerHour} Ti/hour.
-        </p>
-        <div style="font-family:var(--font-mono);font-size:26px;font-weight:900;color:var(--accent-orange);margin:8px 0 12px;">
-          +${summary.baseTitanium} TITANIUM
+      <div class="f7-modal-card hw-panel" style="text-align:center;max-width:350px;">
+        <div class="hw-kicker" style="justify-content:center;width:100%;">SOLAR COLLECTOR</div>
+        <h3 class="hw-title" style="margin:4px 0 6px;">OFFLINE SALVAGE</h3>
+        <div style="font-family:var(--font-mono);font-size:11px;color:var(--ink-secondary);margin-bottom:8px;">
+          AWAY ${durTxt} • ${summary.ratePerHour} Ti/h
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px;">
-          <button class="hw-btn primary" id="off-2x">COLLECT 2X (+${summary.baseTitanium * 2} Ti) — WATCH AD</button>
-          <button class="hw-btn" id="off-1x">COLLECT +${summary.baseTitanium} TITANIUM</button>
+        <div style="font-family:var(--font-mono);font-size:30px;font-weight:900;color:var(--accent-orange);margin:6px 0 14px;">
+          +${summary.baseTitanium} Ti
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <button class="hw-btn primary" id="off-2x">COLLECT 2X (+${summary.baseTitanium * 2} Ti) • AD</button>
+          <button class="hw-btn" id="off-1x">COLLECT +${summary.baseTitanium} Ti</button>
         </div>
       </div>
     `;
@@ -2279,7 +2431,7 @@ export class OrbitalFoundryApp {
       foleyAudio.playScrapClink();
       nativeBridge.haptic('medium');
       backdrop.remove();
-      this.showToast(`Solar Collector deposited +${amt} Titanium!`);
+      this.showToast(`+${amt} Titanium!`);
       if (this.currentView === 'hangar') this.renderHangar();
     };
 
@@ -2294,16 +2446,20 @@ export class OrbitalFoundryApp {
     const backdrop = document.createElement('div');
     backdrop.className = 'f7-modal-backdrop';
     backdrop.innerHTML = `
-      <div class="f7-modal-card hw-panel">
-        <div class="hw-kicker">ONE-TIME NON-CONSUMABLE LICENSE</div>
-        <h3 class="hw-title" style="margin:4px 0 8px;">${IAP_CONFIG.removeAdsTitle}</h3>
-        <p class="justified-copy" style="margin-bottom:12px;">${IAP_CONFIG.removeAdsDesc}</p>
-        <div style="display:flex;flex-direction:column;gap:6px;">
+      <div class="f7-modal-card hw-panel" style="max-width:350px;">
+        <div class="hw-kicker">ONE-TIME UNLOCK</div>
+        <h3 class="hw-title" style="margin:4px 0 10px;">${IAP_CONFIG.removeAdsTitle}</h3>
+        <div class="iap-perks-list">
+          <div>✓ Zero Banner Ads</div>
+          <div>✓ Zero Interstitial Ads</div>
+          <div>✓ Optional Rewarded Ads Kept</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;margin-top:12px;">
           <button class="hw-btn primary" id="iap-buy" ${this.save.removeAdsOwned ? 'disabled' : ''}>
-            ${this.save.removeAdsOwned ? 'ALREADY OWNED ✓' : `UNLOCK FOR ${IAP_CONFIG.removeAdsPriceUsd}`}
+            ${this.save.removeAdsOwned ? 'OWNED ✓' : `UNLOCK • ${IAP_CONFIG.removeAdsPriceUsd}`}
           </button>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-            <button class="hw-btn sm" id="iap-restore">RESTORE PURCHASE</button>
+            <button class="hw-btn sm" id="iap-restore">RESTORE</button>
             <button class="hw-btn sm" id="iap-close">CLOSE</button>
           </div>
         </div>

@@ -46,6 +46,78 @@ function getGradeTag(item: ItemDef): string {
   return 'MK-I';
 }
 
+export function formatChipStatBadge(item: ItemDef): string {
+  const s = item.stats || {};
+  if (item.category === 'reactor') {
+    const hz = s.pulseRate ? `${s.pulseRate.toFixed(1)} Hz` : '1.2 Hz';
+    return s.pulsePower && s.pulsePower > 1.05 ? `${hz} ×${s.pulsePower.toFixed(1)}` : hz;
+  }
+  if (item.category === 'weapon') {
+    const dmg = s.damage || 16;
+    return s.projectileCount && s.projectileCount > 1 ? `DMG ${dmg}×${s.projectileCount}` : `DMG ${dmg}`;
+  }
+  if (item.category === 'satellite') {
+    return `DRONE ${s.damage || 12}`;
+  }
+  if (item.category === 'logic') {
+    switch (item.logicType) {
+      case 'splitter_2':
+        return '2-SPLIT';
+      case 'splitter_3':
+        return '3-SPLIT';
+      case 'capacitor_bank':
+        return `×${(s.megaMultiplier || 3).toFixed(1).replace(/\.0$/, '')} MEGA`;
+      case 'overclock_amp':
+        return `+${Math.round(((s.pulsePower || 1.35) - 1) * 100)}% PWR`;
+      case 'cryo_heatsink':
+        return `${s.heatDelta || -4} HEAT`;
+      case 'loopback_relay':
+        return `${Math.round((s.loopChance || 0.35) * 100)}% ECHO`;
+      case 'freq_shifter':
+        return '+HZ BUS';
+      case 'ricochet_bus':
+        return `+${s.ricochet || 1} RICO`;
+      case 'phase_delay':
+        return 'SYNC BUS';
+      default:
+        return 'CONDUIT';
+    }
+  }
+  if (item.category === 'capacitor') {
+    if (s.shieldRestore) return `+${s.shieldRestore} SHD`;
+    if (s.heatDelta && s.heatDelta < 0) return `${s.heatDelta} HEAT`;
+    if (s.maxShield) return `+${s.maxShield} SHD`;
+    return 'CAPACITOR';
+  }
+  if (item.category === 'hull') {
+    if (s.maxHull) return `+${s.maxHull} HULL`;
+    if (s.moveSpeed) return `+${s.moveSpeed}% SPD`;
+    if (s.maxShield) return `+${s.maxShield} SHD`;
+    if (s.pickupRange) return `+${s.pickupRange}% MAG`;
+    return 'HULL MOD';
+  }
+  if (s.scrapBonus) return `+${s.scrapBonus}% SCRAP`;
+  if (s.critChance) return `+${Math.round(s.critChance * 100)}% CRIT`;
+  if (s.pulsePower && s.pulsePower > 1) return `+${Math.round((s.pulsePower - 1) * 100)}% PWR`;
+  if (s.damage) return `+${s.damage} DMG`;
+  if (s.maxHull) return `+${s.maxHull} HULL`;
+  if (s.maxShield) return `+${s.maxShield} SHD`;
+  return 'RELIC';
+}
+
+export function formatChipStatPills(item: ItemDef): string[] {
+  const pills: string[] = [formatChipStatBadge(item)];
+  const s = item.stats || {};
+  if (s.pierce && s.pierce > 0) pills.push(`PIERCE ${s.pierce}`);
+  if (s.ricochet && s.ricochet > 0 && item.logicType !== 'ricochet_bus') pills.push(`RICO ${s.ricochet}`);
+  if (s.chargeNeeded && item.logicType === 'capacitor_bank') pills.push(`${s.chargeNeeded} CHG`);
+  if (s.heatDelta && s.heatDelta !== 0 && !pills[0].includes('HEAT')) {
+    pills.push(s.heatDelta > 0 ? `+${s.heatDelta}H` : `${s.heatDelta}H`);
+  }
+  if (s.shieldRestore && !pills[0].includes('SHD')) pills.push(`+${s.shieldRestore} SHD`);
+  return pills.slice(0, 3);
+}
+
 interface DragState {
   active: boolean;
   started: boolean;
@@ -238,12 +310,14 @@ export class CircuitBayController {
       const stepRes = this.sim.step(dt, this.simSec, true);
 
       // Feed live weapon fires straight into the Mini Live Weapon Test Canvas!
+      const mw = this.miniTestCanvas?.width || 56;
+      const mh = this.miniTestCanvas?.height || 34;
       for (const ev of stepRes.weaponFires) {
         if (this.miniShots.length < 28) {
-          const sx = 32 + (ev.chip.x - 2) * 8;
+          const sx = mw * 0.5 + (ev.chip.x - 2) * 7;
           const isBeam = ev.item.weaponType === 'solar_mirror' || ev.item.weaponType === 'arc_emitter';
           const color = ev.isMega ? '#F59E0B' : ev.isCryo ? '#22D3EE' : isBeam ? '#FDE047' : '#38BDF8';
-          this.miniShots.push({ x: sx, y: 29, vy: isBeam ? 0 : -115, color, beam: isBeam, ttl: isBeam ? 0.16 : 0.32 });
+          this.miniShots.push({ x: sx, y: mh - 9, vy: isBeam ? 0 : -115, color, beam: isBeam, ttl: isBeam ? 0.16 : 0.32 });
         }
       }
       for (let i = this.miniShots.length - 1; i >= 0; i--) {
@@ -299,16 +373,16 @@ export class CircuitBayController {
     for (const ms of this.miniShots) {
       ctx.strokeStyle = ms.color;
       if (ms.beam) {
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.moveTo(ms.x, 30);
+        ctx.moveTo(ms.x, h - 8);
         ctx.lineTo(ms.x + (Math.random() - 0.5) * 4, 2);
         ctx.stroke();
       } else {
-        ctx.lineWidth = 2.0;
+        ctx.lineWidth = 1.9;
         ctx.beginPath();
         ctx.moveTo(ms.x, ms.y);
-        ctx.lineTo(ms.x, ms.y + 6);
+        ctx.lineTo(ms.x, ms.y + 5);
         ctx.stroke();
       }
     }
@@ -317,14 +391,14 @@ export class CircuitBayController {
     // Crisp ceramic delta spacecraft silhouette at base of test bay
     ctx.fillStyle = '#E2E8F0';
     ctx.beginPath();
-    ctx.moveTo(w * 0.5, 25);
-    ctx.lineTo(w * 0.5 + 10, 35);
-    ctx.lineTo(w * 0.5, 32);
-    ctx.lineTo(w * 0.5 - 10, 35);
+    ctx.moveTo(w * 0.5, h - 11);
+    ctx.lineTo(w * 0.5 + 9, h - 2);
+    ctx.lineTo(w * 0.5, h - 5);
+    ctx.lineTo(w * 0.5 - 9, h - 2);
     ctx.closePath();
     ctx.fill();
     ctx.fillStyle = '#38BDF8';
-    ctx.fillRect(w * 0.5 - 2, 33, 4, 3);
+    ctx.fillRect(w * 0.5 - 2, h - 4, 4, 3);
   }
 
   private beginDrag(
@@ -945,21 +1019,20 @@ export class CircuitBayController {
     backdrop.className = 'f7-modal-backdrop';
     backdrop.innerHTML = `
       <div class="f7-modal-card hw-panel">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-          <span class="tag-pill" style="background:${info.color};font-size:10px;padding:3px 7px;">${info.shortCode} • ${info.tag.toUpperCase()}</span>
-          <span style="font-family:var(--font-mono);font-size:11px;font-weight:800;">INSTALLED: ${count}</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+          <span class="tag-pill" style="background:${info.color};font-size:11px;padding:4px 9px;">${info.shortCode} • ${info.tag.toUpperCase()}</span>
+          <span style="font-family:var(--font-mono);font-size:12px;font-weight:800;">${count} INSTALLED</span>
         </div>
-        <p class="justified-copy" style="font-size:11.5px;margin-bottom:10px;">${info.description}</p>
-        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;">
+        <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;">
           ${info.tiers
             .map((t, i) => {
               const active = count >= t.count;
               return `
-              <div style="padding:7px 9px;border-radius:6px;border:1.5px solid ${active ? info.color : 'var(--border-subtle)'};background:${active ? 'rgba(245,158,11,0.12)' : 'var(--bg-recess)'};opacity:${active ? 1 : 0.65};">
-                <div style="font-family:var(--font-mono);font-size:9.5px;font-weight:800;color:${active ? 'var(--accent-orange)' : 'var(--ink-muted)'};">
-                  TIER ${i + 1} (${t.count} PCS) ${active ? '• ACTIVE ★' : ''}
+              <div style="padding:8px 10px;border-radius:7px;border:1.5px solid ${active ? info.color : 'var(--border-subtle)'};background:${active ? 'rgba(245,158,11,0.12)' : 'var(--bg-recess)'};opacity:${active ? 1 : 0.62};">
+                <div style="font-family:var(--font-mono);font-size:10px;font-weight:800;color:${active ? 'var(--accent-orange)' : 'var(--ink-muted)'};">
+                  ${t.count} PCS ${active ? '• ACTIVE ★' : `• TIER ${i + 1}`}
                 </div>
-                <div style="font-size:11px;font-weight:600;margin-top:2px;">${t.summary}</div>
+                <div style="font-size:12px;font-weight:700;margin-top:2px;">${t.summary}</div>
               </div>
             `;
             })
@@ -1000,44 +1073,55 @@ export class CircuitBayController {
     const snapCell = this.lastSnappedCell;
     this.lastSnappedCell = null;
 
+    const selPillsHtml = selDef
+      ? formatChipStatPills(selDef)
+          .map((p) => `<span class="cb-stat-pill">${p}</span>`)
+          .join('')
+      : '';
+
     this.host.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:5px;height:100%;min-height:0;">
-        <!-- TOP HEADER WITH LIVE SIMULATED DPS + MINI WEAPON TEST + INSPECT TOGGLE -->
-        <div class="hw-panel compact" style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
-          <div style="min-width:0;flex:1;">
-            <div class="hw-kicker">AVIONICS BAY // WAVE ${this.run.wave}${labCharges > 0 ? ` • <span style="color:#a855f7;">LAB LV+1 (${labCharges})</span>` : ''}</div>
-            <div style="font-size:10.5px;font-weight:800;display:flex;gap:7px;font-family:var(--font-mono);flex-wrap:wrap;">
-              <span>WPN <strong style="color:${sum.connectedWeaponCount === sum.totalWeaponCount ? '#16a34a' : '#dc2626'}">${sum.connectedWeaponCount}/${sum.totalWeaponCount}</strong></span>
-              <span>DPS <strong style="color:var(--accent-cobalt);">${sum.estimatedDps}</strong></span>
-              <span>HEAT <strong style="color:${heatColor}">${sum.netHeatPerSec >= 0 ? '+' : ''}${sum.netHeatPerSec}</strong></span>
-            </div>
+      <div class="cb-root">
+        <!-- COMPACT TOP TELEMETRY BAR -->
+        <div class="hw-panel compact cb-header">
+          <div class="cb-metrics">
+            <span class="cb-wave-badge">W${this.run.wave}${labCharges > 0 ? ` • +${labCharges}L` : ''}</span>
+            <span class="cb-kpi">WPN <strong style="color:${sum.connectedWeaponCount === sum.totalWeaponCount ? '#16a34a' : '#dc2626'}">${sum.connectedWeaponCount}/${sum.totalWeaponCount}</strong></span>
+            <span class="cb-kpi">DPS <strong style="color:var(--accent-cobalt);">${sum.estimatedDps}</strong></span>
+            <span class="cb-kpi"><strong style="color:${heatColor}">${sum.netHeatPerSec >= 0 ? '+' : ''}${sum.netHeatPerSec}H</strong></span>
           </div>
-          <canvas id="cb-mini-test" width="64" height="38" class="mini-weapon-test-cv" title="Live Circuit Firing Preview"></canvas>
-          <button class="hw-btn sm ${this.inspectMode ? 'primary' : ''}" id="cb-inspect" title="Signal-Flow & Thermal Heat Map" style="min-height:30px;padding:0 6px;font-size:9px;">
-            ${this.inspectMode ? 'HEAT✓' : 'INSPECT'}
-          </button>
-          <div class="currency-pill">
-            <img src="./assets/sprites/pickup_titanium.png" alt="Scrap" />
-            <span>${this.run.scrap}</span>
+          <div class="cb-header-right">
+            <canvas id="cb-mini-test" width="56" height="34" class="mini-weapon-test-cv" title="Live Weapon Fire Preview"></canvas>
+            <button class="hw-btn sm ${this.inspectMode ? 'primary' : ''}" id="cb-inspect" title="Signal Heat Map" style="min-height:30px;padding:0 6px;font-size:9px;">
+              ${this.inspectMode ? 'MAP✓' : 'MAP'}
+            </button>
+            <div class="currency-pill compact-pill">
+              <img src="./assets/sprites/pickup_titanium.png" alt="Scrap" />
+              <span>${this.run.scrap}</span>
+            </div>
           </div>
         </div>
 
-        <!-- CLICKABLE SYNERGY BREAKDOWN PILLS & BOSS RELICS STRIP -->
-        <div style="display:flex;gap:4px;flex-wrap:wrap;padding:0 2px;align-items:center;">
+        <!-- COMPACT SYNERGY & RELICS ROW (+ 1-LINE FIRST-RUN GUIDE) -->
+        <div class="cb-tags-row">
           ${sum.activeSynergies
             .slice(0, 5)
             .map((syn) => {
               const info = SYNERGY_INFO[syn.tag];
-              return `<button class="tag-pill tag-pill-btn" data-syn-tag="${syn.tag}" title="Tap for ${syn.tag} synergy tiers" style="background:${info.color};opacity:${syn.tier > 0 ? 1 : 0.72};">${info.shortCode} ${syn.count}${syn.tier > 0 ? ` ★${syn.tier}` : ''}</button>`;
+              return `<button class="tag-pill tag-pill-btn" data-syn-tag="${syn.tag}" style="background:${info.color};opacity:${syn.tier > 0 ? 1 : 0.72};">${info.shortCode} ${syn.count}${syn.tier > 0 ? ` ★${syn.tier}` : ''}</button>`;
             })
             .join('')}
           ${(this.run.bossRelicIds || [])
             .map((id) => `<span class="tag-pill" style="background:#b45309;border:1px solid #fde047;">★ ${BOSS_RELICS_BY_ID[id]?.code || id}</span>`)
             .join('')}
+          ${
+            this.showGuide && this.run.cargoChips.length > 0
+              ? `<span class="cb-guide-chip"><span>Tap LG-17 → tap grid</span><button id="cb-dismiss-guide" aria-label="Dismiss">✕</button></span>`
+              : ''
+          }
         </div>
 
-        <!-- LIVE 5x5 MACHINED ALUMINUM CIRCUIT GRID (DRAG-WIRE + SOCKET DRILL + SPARKS!) -->
-        <div class="hw-panel compact" style="padding:5px;">
+        <!-- HERO 5x5 MACHINED PCB GRID + INLINE CONTEXTUAL DOCK (CARGO / CHIP ACTIONS) -->
+        <div class="hw-panel compact cb-grid-panel">
           <div class="circuit-stage-wrap">
             <div class="circuit-grid" id="cb-grid">
               ${ship.layout
@@ -1066,7 +1150,7 @@ export class CircuitBayController {
 
                   let inner = '';
                   if (effKind === 'blocked') {
-                    inner = `<span class="slot-hint drill-hint">${freeDrills > 0 ? 'DRILL<br/>FREE' : 'DRILL<br/>34 Ti'}</span>`;
+                    inner = `<span class="slot-hint drill-hint">${freeDrills > 0 ? 'DRILL<br/>FREE' : 'DRILL<br/>34T'}</span>`;
                   } else if (chip && def) {
                     const outDirs = getWorldOutPorts(def, chip.rot);
                     const pips = outDirs.map((d) => `<span class="port-pip dir-${d}"></span>`).join('');
@@ -1075,7 +1159,7 @@ export class CircuitBayController {
                         ? `<span class="cap-charge-badge">${chip.storedCharge}/${this.sim.hasBossRelic('br_rapid_cap') ? 2 : def.stats.chargeNeeded || 3}</span>`
                         : '';
                     const lvBadge = (chip.level || 1) > 1 ? `<span class="lv-badge">L${chip.level}</span>` : '';
-                    const noPwrBadge = isUnpowered ? `<span class="nopwr-led">NO PWR</span>` : '';
+                    const noPwrBadge = isUnpowered ? `<span class="nopwr-led">OFF</span>` : '';
                     const heatVal = def.stats.heatDelta || 0;
                     const inspectBadge =
                       this.inspectMode && heatVal !== 0
@@ -1091,9 +1175,9 @@ export class CircuitBayController {
                       ${noPwrBadge}
                     `;
                   } else if (effKind === 'reactor_bay') {
-                    inner = `<span class="slot-hint">CORE<br/>+25%</span>`;
+                    inner = `<span class="slot-hint">CORE</span>`;
                   } else if (effKind === 'weapon_hardpoint') {
-                    inner = `<span class="slot-hint">POD<br/>+35%</span>`;
+                    inner = `<span class="slot-hint">POD</span>`;
                   }
                   return `<div class="${cls}" data-x="${slot.x}" data-y="${slot.y}">${inner}</div>`;
                 })
@@ -1102,170 +1186,131 @@ export class CircuitBayController {
             </div>
           </div>
 
-          <!-- SELECTED MODULE TELEMETRY & UNDO / AUTO ALL / ROTATE / AUTO / LAB LV+1 / BOX / SELL -->
-          <div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border-subtle);min-height:42px;display:flex;align-items:center;justify-content:space-between;gap:5px;">
+          <!-- SINGLE CONTEXTUAL BAR: SELECTED CHIP STATS+ACTIONS OR INLINE CARGO+AUTO -->
+          <div class="cb-context-dock ${selDef ? 'is-selected' : ''}">
             ${
               selDef
                 ? `
-              <div style="flex:1;min-width:0;">
-                <div style="font-size:10.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                  [${selDef.code}] ${selDef.name}${selPlaced && (selPlaced.level || 1) > 1 ? ` <span style="color:var(--accent-gold);">LV.${selPlaced.level}</span>` : ''}
+              <div class="cb-sel-top-row">
+                <div class="cb-sel-name">
+                  ${selDef.name}${selPlaced && (selPlaced.level || 1) > 1 ? ` <span style="color:var(--accent-gold);">L${selPlaced.level}</span>` : ''}
                 </div>
-                <div style="font-size:9.5px;color:var(--ink-secondary);line-height:1.22;">${selDef.description}</div>
+                <div class="cb-sel-pills">${selPillsHtml}</div>
               </div>
-              <div style="display:flex;gap:3px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+              <div class="cb-sel-actions full-row">
                 ${
                   selPlaced
                     ? `
-                  ${labCharges > 0 && (selPlaced.level || 1) < 3 ? `<button class="hw-btn sm primary" id="cb-lab-up" style="background:#7c3aed;border-color:#c4b5fd;">LAB LV+1</button>` : ''}
+                  ${labCharges > 0 && (selPlaced.level || 1) < 3 ? `<button class="hw-btn sm primary" id="cb-lab-up" style="background:#7c3aed;border-color:#c4b5fd;">LV+1</button>` : ''}
                   <button class="hw-btn sm" id="cb-rotate" title="Rotate 90°">ROT</button>
-                  <button class="hw-btn sm" id="cb-auto" title="Smart auto-orient outputs">AUTO</button>
+                  <button class="hw-btn sm" id="cb-auto" title="Auto-aim outputs">AUTO</button>
                   <button class="hw-btn sm" id="cb-store">BOX</button>
-                  <button class="hw-btn sm" id="cb-sell">+${Math.round(selDef.cost * 0.5 * (selPlaced.level || 1))}</button>
+                  <button class="hw-btn sm" id="cb-sell">+${Math.round(selDef.cost * 0.5 * (selPlaced.level || 1))}T</button>
                 `
-                    : `<button class="hw-btn sm" id="cb-cancel-cargo">CANCEL</button>`
+                    : `<span class="cb-tap-hint">Tap any open slot to mount</span><button class="hw-btn sm" id="cb-cancel-cargo">CANCEL</button>`
                 }
               </div>
             `
                 : `
-              <div style="flex:1;min-width:0;font-size:9.8px;color:var(--ink-muted);line-height:1.25;">
-                <strong>Drag or tap</strong> chips to wire live. Tap dark <strong>DRILL</strong> tiles to unlock extra slots!
+              <div class="cb-inline-cargo">
+                ${
+                  this.run.cargoChips.length > 0
+                    ? this.run.cargoChips
+                        .map((id, idx) => {
+                          const item = ITEMS_BY_ID[id];
+                          if (!item) return '';
+                          return `
+                          <button class="cargo-mini-chip ${this.selectedCargoIdx === idx ? 'selected' : ''}" data-cargo="${idx}" title="${item.name}">
+                            <div class="pcb-card-icon" style="width:28px;height:28px;margin:0;background-position:${chipAtlasBgPos(item.iconIndex)};"></div>
+                            <span>${item.code}</span>
+                          </button>`;
+                        })
+                        .join('')
+                    : `<span class="cb-idle-hint">Drag chips • Tap DRILL slots</span>`
+                }
               </div>
-              <div style="display:flex;gap:3px;flex-shrink:0;">
-                <button class="hw-btn sm" id="cb-undo" ${this.undoStack.length === 0 ? 'disabled' : ''} title="Undo previous layout change">UNDO</button>
-                <button class="hw-btn sm" id="cb-auto-all" title="Auto-optimize all chip rotations for max live DPS">AUTO ALL</button>
+              <div class="cb-sel-actions">
+                <button class="hw-btn sm" id="cb-undo" ${this.undoStack.length === 0 ? 'disabled' : ''}>UNDO</button>
+                <button class="hw-btn sm" id="cb-auto-all">AUTO</button>
               </div>
             `
             }
           </div>
         </div>
 
-        <!-- GUIDED 10-SECOND CIRCUIT MICRO-TUTORIAL (FIRST RUN ONLY) -->
-        ${
-          this.showGuide && this.run.cargoChips.length > 0
-            ? `
-          <div class="guided-circuit-banner">
-            <div style="flex:1;min-width:0;">
-              <strong>QUICK CIRCUIT GUIDE:</strong> Drag or tap <strong>[LG-17 Capacitor]</strong> in Cargo Bay onto any socket to store 3 pulses for a <strong>Mega-Discharge</strong>!
+        <!-- FOUNDRY BENCH (3 CLEAN ICON-FIRST MODULE CARDS) -->
+        <div class="hw-panel compact cb-bench-panel">
+          <div class="cb-bench-head">
+            <span class="hw-kicker">BENCH${this.tech?.benchDiscountPct ? ` −${this.tech.benchDiscountPct}%` : ''}</span>
+            <div style="display:flex;gap:4px;">
+              <button class="hw-btn sm ${this.run.benchLocked ? 'primary' : ''}" id="cb-lock-bench">${this.run.benchLocked ? 'LOCK★' : 'LOCK'}</button>
+              <button class="hw-btn sm" id="cb-reroll" ${!freeReroll && this.run.scrap < this.run.rerollCost ? 'disabled' : ''}>
+                ${freeReroll ? 'FREE' : `ROLL ${this.run.rerollCost}`}
+              </button>
+              ${extraDraftAvailable ? `<button class="hw-btn sm primary" id="cb-ad-draft">+AD</button>` : ''}
             </div>
-            <button class="hw-btn sm" id="cb-dismiss-guide" style="flex-shrink:0;">GOT IT</button>
           </div>
-        `
-            : ''
-        }
-
-        <!-- CARGO BAY + FOUNDRY BENCH + VISUAL ORBITAL TRAJECTORY MAP -->
-        <div class="screen-scroll" style="display:flex;flex-direction:column;gap:5px;">
-          ${
-            this.run.cargoChips.length > 0
-              ? `
-            <div class="hw-panel compact">
-              <div class="hw-kicker" style="margin-bottom:3px;">CARGO BAY (${this.run.cargoChips.length}) — DRAG OR TAP TO MOUNT</div>
-              <div class="chip-strip">
-                ${this.run.cargoChips
-                  .map((id, idx) => {
-                    const item = ITEMS_BY_ID[id];
-                    if (!item) return '';
-                    return `
-                    <button class="cargo-chip-btn ${this.selectedCargoIdx === idx ? 'selected' : ''}" data-cargo="${idx}">
-                      <div class="pcb-card-icon" style="width:32px;height:32px;margin:0;background-position:${chipAtlasBgPos(item.iconIndex)};"></div>
-                      <span>${item.code}</span>
-                    </button>`;
-                  })
-                  .join('')}
-              </div>
-            </div>
-          `
-              : ''
-          }
-
-          <div class="hw-panel compact">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;gap:4px;">
-              <div class="hw-kicker">FOUNDRY BENCH${this.tech?.benchDiscountPct ? ` (−${this.tech.benchDiscountPct}%)` : ''}</div>
-              <div style="display:flex;gap:3px;flex-shrink:0;">
-                <button class="hw-btn sm ${this.run.benchLocked ? 'primary' : ''}" id="cb-lock-bench" title="Freeze these 3 cards across next wave">
-                  ${this.run.benchLocked ? 'LOCKED ★' : 'LOCK'}
-                </button>
-                <button class="hw-btn sm" id="cb-reroll" ${!freeReroll && this.run.scrap < this.run.rerollCost ? 'disabled' : ''}>
-                  ${freeReroll ? 'FREE ROLL' : `ROLL (${this.run.rerollCost})`}
-                </button>
-                ${extraDraftAvailable ? `<button class="hw-btn sm primary" id="cb-ad-draft">+1 AD</button>` : ''}
-              </div>
-            </div>
-            <div class="draft-row" data-gen="${this.dealAnimGen}">
-              ${this.run.draftOffers
-                .map((id, idx) => {
-                  const item = ITEMS_BY_ID[id];
-                  if (!item) return `<div style="opacity:0.35;text-align:center;font-size:10px;padding:18px 0;">ACQUIRED</div>`;
-                  const price = this.getChipCost(item);
-                  const canAfford = this.run.scrap >= price;
-                  const existingMatch = this.run.placedChips.find((c) => c.itemId === item.id && (c.level || 1) < 3);
-                  const primaryColor = SYNERGY_INFO[item.tags[0]]?.color || '#0284c7';
-                  const dealCls = triggerDealAnim ? 'pcb-card-deal' : '';
-                  return `
-                  <div class="pcb-card rarity-${item.rarity} ${dealCls}" data-buy="${idx}" style="opacity:${canAfford ? 1 : 0.62};animation-delay:${idx * 65}ms;">
-                    <div class="card-grade-strip" style="background:${primaryColor};">
-                      <span>${getGradeTag(item)}</span>
-                      ${existingMatch ? `<span class="fuse-pill">FUSE L${(existingMatch.level || 1) + 1}</span>` : `<span>${item.code}</span>`}
-                    </div>
-                    <div class="pcb-card-icon" style="background-position:${chipAtlasBgPos(item.iconIndex)};"></div>
-                    <div style="font-size:9.5px;font-weight:800;line-height:1.15;min-height:22px;">${item.name}</div>
-                    <div style="display:flex;gap:2px;flex-wrap:wrap;justify-content:center;margin:2px 0;">
-                      ${item.tags
-                        .map((t) => `<span class="tag-pill" style="background:${SYNERGY_INFO[t].color};font-size:7.5px;">${SYNERGY_INFO[t].shortCode}</span>`)
-                        .join('')}
-                    </div>
-                    <div style="font-family:var(--font-mono);font-size:9.5px;font-weight:800;color:${canAfford ? 'var(--accent-orange)' : 'var(--accent-danger)'};">
-                      ${existingMatch ? `FUSE ${price}` : `${price} SCRAP`}
-                    </div>
+          <div class="draft-row" data-gen="${this.dealAnimGen}">
+            ${this.run.draftOffers
+              .map((id, idx) => {
+                const item = ITEMS_BY_ID[id];
+                if (!item) return `<div class="cb-bought-slot">OWNED</div>`;
+                const price = this.getChipCost(item);
+                const canAfford = this.run.scrap >= price;
+                const existingMatch = this.run.placedChips.find((c) => c.itemId === item.id && (c.level || 1) < 3);
+                const primaryColor = SYNERGY_INFO[item.tags[0]]?.color || '#0284c7';
+                const dealCls = triggerDealAnim ? 'pcb-card-deal' : '';
+                return `
+                <div class="pcb-card rarity-${item.rarity} ${dealCls}" data-buy="${idx}" style="opacity:${canAfford ? 1 : 0.62};animation-delay:${idx * 65}ms;">
+                  <div class="card-grade-strip" style="background:${primaryColor};">
+                    <span>${getGradeTag(item)}</span>
+                    ${existingMatch ? `<span class="fuse-pill">L${(existingMatch.level || 1) + 1}</span>` : `<span>${SYNERGY_INFO[item.tags[0]]?.shortCode || item.code}</span>`}
                   </div>
+                  <div class="pcb-card-icon" style="background-position:${chipAtlasBgPos(item.iconIndex)};"></div>
+                  <div class="pcb-card-name">${item.name}</div>
+                  <div class="pcb-card-stat">${formatChipStatBadge(item)}</div>
+                  <div class="pcb-card-price" style="color:${canAfford ? 'var(--accent-orange)' : 'var(--accent-danger)'};">
+                    ${existingMatch ? `FUSE ${price}T` : `${price}T`}
+                  </div>
+                </div>
+              `;
+              })
+              .join('')}
+          </div>
+        </div>
+
+        <!-- COMPACT TRAJECTORY + ZERO-PROSE NEXT-SECTOR PILLS -->
+        <div class="hw-panel compact cb-sector-panel">
+          ${this.renderTrajectoryStrip()}
+          ${
+            !isBossNext
+              ? `
+            <div class="route-pick-row" style="margin-top:4px;">
+              ${routes
+                .map((rid) => {
+                  const r = ORBIT_ROUTES[rid] || ORBIT_ROUTES.asteroid_belt;
+                  const active = this.run.selectedRoute === rid;
+                  return `
+                  <button class="route-pill-btn compact-route ${active ? 'active' : ''}" data-route="${rid}">
+                    <strong class="route-pill-title">${r.title}</strong>
+                    <span class="tag-pill" style="background:${r.color};font-size:8px;">${r.tag}</span>
+                  </button>
                 `;
                 })
                 .join('')}
             </div>
-          </div>
-
-          <!-- VISUAL BRANCHING ORBITAL TRAJECTORY MAP (LEO -> MEO -> GEO) -->
-          <div class="hw-panel compact">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;">
-              <div class="hw-kicker">ORBITAL TRAJECTORY MAP // WAVE ${this.run.wave}</div>
-              <span style="font-family:var(--font-mono);font-size:8.5px;color:var(--accent-cobalt);font-weight:700;">
-                ${isBossNext ? (waveProf.isMiniBoss ? 'MINI-BOSS SECTOR' : 'BOSS STATION') : 'BRANCHING SECTOR'}
-              </span>
+          `
+              : `
+            <div class="cb-boss-pill">
+              <strong>BOSS: ${waveProf.bossTitle}</strong>
+              <span>BREAK PYLONS</span>
             </div>
-            ${this.renderTrajectoryStrip()}
-            ${
-              !isBossNext
-                ? `
-              <div class="route-pick-row" style="margin-top:5px;">
-                ${routes
-                  .map((rid) => {
-                    const r = ORBIT_ROUTES[rid] || ORBIT_ROUTES.asteroid_belt;
-                    const active = this.run.selectedRoute === rid;
-                    return `
-                    <button class="route-pill-btn ${active ? 'active' : ''}" data-route="${rid}">
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-                        <strong style="font-size:9.8px;">${r.title}</strong>
-                        <span class="tag-pill" style="background:${r.color};font-size:7.2px;">${r.tag}</span>
-                      </div>
-                      <div style="font-size:8.8px;opacity:0.82;text-align:left;line-height:1.18;">${r.description}</div>
-                    </button>
-                  `;
-                  })
-                  .join('')}
-              </div>
-            `
-                : `
-              <div style="margin-top:4px;padding:5px 7px;border-radius:5px;background:rgba(220,38,38,0.12);border:1px solid rgba(220,38,38,0.35);font-size:9.5px;color:var(--ink-primary);">
-                <strong style="color:#dc2626;">INCOMING: ${waveProf.bossTitle}</strong> — Destroy active rim pylons first to weaken core armor and unlock a Boss Telemetry Relic!
-              </div>
-            `
-            }
-          </div>
+          `
+          }
         </div>
 
-        <button class="hw-btn primary" id="cb-launch" style="width:100%;min-height:44px;font-size:13.5px;">
-          LAUNCH WAVE ${this.run.wave}${isBossNext ? ` — ${waveProf.isMiniBoss ? 'MINI-BOSS' : 'BOSS STATION'}` : ''} ▶
+        <button class="hw-btn primary" id="cb-launch" style="width:100%;min-height:44px;font-size:14px;flex-shrink:0;">
+          LAUNCH WAVE ${this.run.wave}${isBossNext ? (waveProf.isMiniBoss ? ' • MINI-BOSS' : ' • BOSS') : ''} ▶
         </button>
       </div>
     `;
