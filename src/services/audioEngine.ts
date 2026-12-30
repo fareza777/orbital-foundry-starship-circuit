@@ -257,6 +257,15 @@ class AerospaceFoleyAudio {
     this.playFilteredNoise(0.42, 'lowpass', 580, 120, 0.24, 1.1);
     this.playFilteredNoise(0.30, 'bandpass', 1500, 380, 0.14, 1.4);
   }
+
+  /** Crisp magnetic shield-edge static crack when near-missing a hostile bolt (Graze) */
+  playGrazeCrack() {
+    const now = performance.now();
+    if (now - this.lastPickupAt < 55) return;
+    this.lastPickupAt = now;
+    if (!this.sfxEnabled || !this.ctx) return;
+    this.playFilteredNoise(0.032, 'highpass', 5200, 7800, 0.10, 4.2);
+  }
 }
 
 export const foleyAudio = new AerospaceFoleyAudio();

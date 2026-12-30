@@ -493,6 +493,7 @@ export class HangarShipPreviewGL {
   private texOrm: WebGLTexture | null = null;
   private spriteKey: string;
   private darkMode: boolean;
+  private tint: [number, number, number];
   private rafId = 0;
   private tiltX = 0;
   private tiltY = 0;
@@ -507,13 +508,18 @@ export class HangarShipPreviewGL {
   private onMoveBound!: (e: PointerEvent) => void;
   private onUpBound!: () => void;
 
-  constructor(canvas: HTMLCanvasElement, spriteKey: string, darkMode: boolean) {
+  constructor(canvas: HTMLCanvasElement, spriteKey: string, darkMode: boolean, tint: [number, number, number] = [1, 1, 1]) {
     this.canvas = canvas;
     this.spriteKey = spriteKey;
     this.darkMode = darkMode;
+    this.tint = tint;
     this.initGL();
     this.bindInput();
     this.start();
+  }
+
+  setTint(tint: [number, number, number]) {
+    this.tint = tint;
   }
 
   private initGL() {
@@ -660,7 +666,7 @@ export class HangarShipPreviewGL {
           gl.uniform1f(this.uniforms.u_alpha, 1.0);
           gl.uniform1f(this.uniforms.u_flash, 0.0);
           gl.uniform1f(this.uniforms.u_heatGlow, 0.0);
-          gl.uniform3f(this.uniforms.u_tint, 1.0, 1.0, 1.0);
+          gl.uniform3f(this.uniforms.u_tint, this.tint[0], this.tint[1], this.tint[2]);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         }
       }

@@ -8,7 +8,10 @@ import type {
   ActiveBountyState,
   BossRelicDef,
   BountyDef,
+  GameMode,
   GridSlotDef,
+  HullCoatingDef,
+  OrbitalDilemmaDef,
   OrbitRouteDef,
   OrbitRouteId,
   SaveState,
@@ -647,8 +650,34 @@ export interface WaveBalanceProfile {
   isMiniBoss: boolean;
 }
 
-export function getWaveBalanceProfile(wave: number): WaveBalanceProfile {
+export function getWaveBalanceProfile(wave: number, mode: GameMode = 'orbit_campaign'): WaveBalanceProfile {
   const w = Math.max(1, Math.round(wave));
+
+  // BOSS RUSH MODE: 4 back-to-back Colossal Megastructure Bosses!
+  if (mode === 'boss_rush') {
+    const rushSpecs: Record<number, { kind: BossKind; title: string; hp: number; pylons: number; ratio: number }> = {
+      1: { kind: 'boss_aegis_carrier', title: 'RUSH 1/4: AEGIS CARRIER', hp: 1180, pylons: 2, ratio: 0.22 },
+      2: { kind: 'boss_foundry', title: 'RUSH 2/4: FOUNDRY CORE', hp: 2250, pylons: 4, ratio: 0.18 },
+      3: { kind: 'boss_helios', title: 'RUSH 3/4: HELIOS SOLAR ARRAY', hp: 4200, pylons: 4, ratio: 0.18 },
+      4: { kind: 'boss_zenith_ring', title: 'RUSH 4/4: ZENITH RING-STATION', hp: 7400, pylons: 6, ratio: 0.14 },
+    };
+    const rs = rushSpecs[Math.min(4, w)] || rushSpecs[4];
+    return {
+      wave: w,
+      durationSec: 65,
+      enemyHpMult: Number((1.2 + (w - 1) * 0.65).toFixed(2)),
+      enemyBulletDmg: 11 + (w - 1) * 2,
+      spawnIntervalSec: 3.1,
+      maxAliveEnemies: 6,
+      completionScrapBonus: 85 + w * 25,
+      bossKind: rs.kind,
+      bossTitle: rs.title,
+      bossBaseHp: rs.hp,
+      bossPylonCount: rs.pylons,
+      bossPylonHpRatio: rs.ratio,
+      isMiniBoss: false,
+    };
+  }
   const durationMap: Record<number, number> = {
     1: 35,
     2: 40,
@@ -777,3 +806,137 @@ export function rollDailyBounties(dateCode: string): ActiveBountyState[] {
   }
   return chosen;
 }
+
+// ==============================================================================
+// 5 AEROSPACE HULL COATINGS / LIVERIES (100% EARNED MILESTONES — ZERO GACHA!)
+// ==============================================================================
+
+export const HULL_COATINGS: readonly HullCoatingDef[] = [
+  {
+    id: 'ceramic_white',
+    name: 'NASA Ceramic',
+    swatch: '#e8eef5',
+    tint: [1.0, 1.0, 1.0],
+    unlockHint: 'Default Standard',
+  },
+  {
+    id: 'apollo_gold',
+    name: 'Apollo MLI Gold',
+    swatch: '#eab308',
+    tint: [1.14, 0.96, 0.60],
+    unlockHint: 'Clear 3 Waves',
+    statKey: 'wavesCleared',
+    target: 3,
+  },
+  {
+    id: 'cobalt_stealth',
+    name: 'Cobalt Orbital',
+    swatch: '#2563eb',
+    tint: [0.68, 0.86, 1.22],
+    unlockHint: 'Route 500 Pulses',
+    statKey: 'pulsesRouted',
+    target: 500,
+  },
+  {
+    id: 'mars_ochre',
+    name: 'Mars Ochre',
+    swatch: '#ea580c',
+    tint: [1.20, 0.78, 0.56],
+    unlockHint: 'Defeat 1 Boss',
+    statKey: 'bossesDestroyed',
+    target: 1,
+  },
+  {
+    id: 'bare_titanium',
+    name: 'Raw Titanium',
+    swatch: '#94a3b8',
+    tint: [0.84, 0.90, 0.98],
+    unlockHint: 'Win 1 Campaign',
+    statKey: 'runsWon',
+    target: 1,
+  },
+];
+
+export const HULL_COATINGS_BY_ID: Record<string, HullCoatingDef> = Object.fromEntries(
+  HULL_COATINGS.map((c) => [c.id, c])
+);
+
+export function isCoatingUnlocked(coating: HullCoatingDef, save: SaveState): boolean {
+  if (!coating.statKey || !coating.target) return true;
+  return (save.stats[coating.statKey] || 0) >= coating.target;
+}
+
+// ==============================================================================
+// MID-RUN ORBITAL TELEMETRY DILEMMAS (DETERMINISTIC STRATEGIC CHOICES)
+// ==============================================================================
+
+export const ORBITAL_DILEMMAS: readonly OrbitalDilemmaDef[] = [
+  {
+    id: 'dil_derelict_probe',
+    code: 'ANOMALY-01',
+    title: 'Derelict Solar Survey Probe',
+    narrative:
+      'Long-range telemetry detects a decommissioned unmanned high-altitude survey probe drifting ahead of the next Station Boss sector. Select an extraction protocol before resuming approach.',
+    choices: [
+      {
+        id: 'salvage',
+        label: 'Strip Titanium Reactor Bus',
+        tag: '+55 SCRAP • -10% HULL',
+        description: 'Cut away volatile fuel cells under thermal stress for immediate Titanium Scrap.',
+        scrapDelta: 55,
+        hullPctDelta: -10,
+      },
+      {
+        id: 'firmware',
+        label: 'Upload Overclock Firmware',
+        tag: '+1 LAB LV+1 CHARGE',
+        description: 'Download archived signal-timing algorithms to upgrade any installed chip by +1 Level.',
+        grantLabCharge: 1,
+      },
+      {
+        id: 'drydock',
+        label: 'Harvest Ceramic Plating',
+        tag: '+40% HULL • +1 FREE DRILL',
+        description: 'Weld intact thermal tiles onto your hull and acquire a laser socket drill charge.',
+        hullPctDelta: 40,
+        grantSocketDrill: 1,
+      },
+    ],
+  },
+  {
+    id: 'dil_relay_vault',
+    code: 'ANOMALY-02',
+    title: 'Autonomous Telemetry Relay Vault',
+    narrative:
+      'An unshielded orbital data relay floats inside the debris corridor ahead of the Apex Boss. Your unmanned drone arm can execute one rapid docking maneuver before orbital drag pulls it away.',
+    choices: [
+      {
+        id: 'vault_scrap',
+        label: 'Crack Alloy Cargo Pod',
+        tag: '+70 SCRAP',
+        description: 'Secure a pristine titanium ingot pallet straight into your Foundry reserve.',
+        scrapDelta: 70,
+      },
+      {
+        id: 'vault_overclock',
+        label: 'Sync Twin Bus Oscillators',
+        tag: '+1 LAB LV+1 • +25 SCRAP',
+        description: 'Calibrate circuit clock crystals for an instant free chip upgrade plus salvage.',
+        grantLabCharge: 1,
+        scrapDelta: 25,
+      },
+      {
+        id: 'vault_hull',
+        label: 'Full Nano-Repair Bay',
+        tag: '+60% HULL • +1 FREE DRILL',
+        description: 'Restore heavy structural hull damage and unlock an additional chassis circuit bay.',
+        hullPctDelta: 60,
+        grantSocketDrill: 1,
+      },
+    ],
+  },
+];
+
+export const ORBITAL_DILEMMAS_BY_ID: Record<string, OrbitalDilemmaDef> = Object.fromEntries(
+  ORBITAL_DILEMMAS.map((d) => [d.id, d])
+);

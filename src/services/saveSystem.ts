@@ -43,10 +43,13 @@ export function createDefaultSave(): SaveState {
       ambientEnabled: true,
       hapticsEnabled: true,
       reducedFlash: false,
+      touchSensitivity: 1.15,
+      thumbOffset: true,
     },
     titaniumBank: 120,
     unlockedShips: ['delta_interceptor'],
     selectedShipId: 'delta_interceptor',
+    selectedCoatingId: 'ceramic_white',
     selectedAscension: 1,
     maxUnlockedAscension: 1,
     removeAdsOwned: false,
@@ -115,6 +118,7 @@ function parseAndValidate(raw: string | null): SaveState | null {
       activeBounties: Array.isArray(parsed.activeBounties) ? parsed.activeBounties : [],
       bountyDateCode: typeof parsed.bountyDateCode === 'string' ? parsed.bountyDateCode : '',
       circuitGuideComplete: Boolean(parsed.circuitGuideComplete),
+      selectedCoatingId: typeof parsed.selectedCoatingId === 'string' ? parsed.selectedCoatingId : 'ceramic_white',
     };
   } catch {
     return null;

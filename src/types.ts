@@ -208,6 +208,37 @@ export interface GameSettings {
   ambientEnabled: boolean;
   hapticsEnabled: boolean;
   reducedFlash: boolean;
+  touchSensitivity: number; // 0.8 .. 1.6 (default 1.15)
+  thumbOffset: boolean;     // +28px upward offset so thumb never blocks ship hitbox
+}
+
+export interface HullCoatingDef {
+  id: string;
+  name: string;
+  swatch: string;
+  tint: [number, number, number];
+  unlockHint: string;
+  statKey?: keyof LifetimeStats;
+  target?: number;
+}
+
+export interface OrbitalDilemmaChoice {
+  id: string;
+  label: string;
+  tag: string;
+  description: string;
+  scrapDelta?: number;
+  hullPctDelta?: number;
+  grantLabCharge?: number;
+  grantSocketDrill?: number;
+}
+
+export interface OrbitalDilemmaDef {
+  id: string;
+  code: string;
+  title: string;
+  narrative: string;
+  choices: OrbitalDilemmaChoice[];
 }
 
 export interface AchievementDef {
@@ -267,6 +298,7 @@ export interface SaveState {
   titaniumBank: number;
   unlockedShips: string[];
   selectedShipId: string;
+  selectedCoatingId: string;
   selectedAscension: number;       // 1..20
   maxUnlockedAscension: number;    // 1..20
   removeAdsOwned: boolean;
@@ -289,7 +321,7 @@ export interface SaveState {
   unlockedTechNodes: string[];
 }
 
-export type GameMode = 'orbit_campaign' | 'daily_seed' | 'endless_orbit';
+export type GameMode = 'orbit_campaign' | 'daily_seed' | 'endless_orbit' | 'boss_rush';
 
 export interface ActiveRunState {
   mode: GameMode;
@@ -328,4 +360,6 @@ export interface ActiveRunState {
   megaDischarges: number;
   rerollCost: number;
   draftOffers: string[];
+  benchLocked: boolean;
+  pendingDilemmaId: string | null;
 }

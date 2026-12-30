@@ -109,6 +109,7 @@ export class CircuitBayController {
   private sparks: PcbSpark[] = [];
   private fusionRings: FusionRingEffect[] = [];
   private miniShots: Array<{ x: number; y: number; vy: number; color: string; beam?: boolean; ttl: number }> = [];
+  private undoStack: Array<{ placed: PlacedChip[]; cargo: string[] }> = [];
 
   private boundPtrMove: (e: PointerEvent) => void;
   private boundPtrUp: (e: PointerEvent) => void;
@@ -403,7 +404,71 @@ export class CircuitBayController {
     }
   }
 
+  private pushUndoSnapshot() {
+    if (this.undoStack.length >= 12) this.undoStack.shift();
+    this.undoStack.push({
+      placed: this.run.placedChips.map((c) => ({ ...c })),
+      cargo: [...this.run.cargoChips],
+    });
+  }
+
+  private performUndo() {
+    const snap = this.undoStack.pop();
+    if (!snap) return;
+    this.run.placedChips = snap.placed;
+    this.run.cargoChips = snap.cargo;
+    this.selectedCell = null;
+    this.selectedCargoIdx = null;
+    this.sim.syncLoadout(this.run.placedChips, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
+    foleyAudio.playSwitchClick(false);
+    nativeBridge.haptic('light');
+    this.onRunChanged();
+    this.onToast('Reverted previous circuit layout.');
+    this.render(false);
+  }
+
+  /** 1-Tap AUTO ALL: Optimizes output orientations across EVERY chip to maximize live powered DPS! */
+  private autoOrientAll() {
+    this.pushUndoSnapshot();
+    const placed = this.run.placedChips;
+    // Multi-pass greedy optimization: test each chip's 4 orientations and pick highest live powered weapons + estimated DPS!
+    for (let pass = 0; pass < 2; pass++) {
+      for (const chip of placed) {
+        const def = ITEMS_BY_ID[chip.itemId];
+        if (!def) continue;
+        let bestRot: Direction = chip.rot;
+        let bestScore = -1;
+        for (let r = 0; r < 4; r++) {
+          chip.rot = r as Direction;
+          this.sim.syncLoadout(placed, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
+          const s = this.sim.summary;
+          // Prioritize 100% connected weapons first, then live DPS, then adjacent active edges
+          let edgeBonus = 0;
+          for (const d of getWorldOutPorts(def, chip.rot)) {
+            const nb = this.sim.getChipAt(chip.x + DIR_DX[d], chip.y + DIR_DY[d]);
+            if (nb && ITEMS_BY_ID[nb.itemId]?.category !== 'reactor') edgeBonus += 3;
+          }
+          const score = s.connectedWeaponCount * 10000 + s.estimatedDps * 10 + edgeBonus;
+          if (score > bestScore) {
+            bestScore = score;
+            bestRot = chip.rot;
+          }
+        }
+        chip.rot = bestRot;
+        this.spawnPinWeldSparks(chip.x, chip.y, 6, '#38BDF8');
+      }
+    }
+    this.sim.syncLoadout(placed, this.run.relicIds, this.run.bossRelicIds || [], this.run.unlockedSlots || []);
+    foleyAudio.playFusionLock();
+    nativeBridge.haptic('medium');
+    this.onRunChanged();
+    const sum = this.sim.summary;
+    this.onToast(`AUTO-WIRED BOARD: ${sum.connectedWeaponCount}/${sum.totalWeaponCount} Weapons Online (DPS ${sum.estimatedDps})!`);
+    this.render(false);
+  }
+
   private smartAutoOrient(chip: PlacedChip) {
+    this.pushUndoSnapshot();
     const def = ITEMS_BY_ID[chip.itemId];
     if (!def) return;
     let bestRot: Direction = chip.rot;
@@ -717,6 +782,7 @@ export class CircuitBayController {
           return;
         }
         if (existing && existing.itemId === def.id && (existing.level || 1) < 3) {
+          this.pushUndoSnapshot();
           existing.level = (existing.level || 1) + 1;
           this.run.cargoChips.splice(this.selectedCargoIdx, 1);
           this.selectedCargoIdx = null;
@@ -730,6 +796,7 @@ export class CircuitBayController {
           this.render(false);
           return;
         }
+        this.pushUndoSnapshot();
         if (existing) {
           this.run.cargoChips.splice(this.selectedCargoIdx, 1, existing.itemId);
           existing.itemId = def.id;
@@ -771,6 +838,7 @@ export class CircuitBayController {
     // Case 2: Move / Swap / Fuse / Rotate placed chip
     const selPlaced = this.getSelectedPlaced();
     if (selPlaced) {
+      this.pushUndoSnapshot();
       if (selPlaced.x === x && selPlaced.y === y) {
         selPlaced.rot = ((selPlaced.rot + 1) & 3) as Direction;
         this.lastSnappedCell = `${x},${y}`;
@@ -827,13 +895,27 @@ export class CircuitBayController {
   }
 
   private renderTrajectoryStrip(): string {
-    // Visual LEO -> MEO -> GEO mission node strip showing upcoming Mini-Bosses & Bosses!
     const curW = this.run.wave;
+    if (this.run.mode === 'boss_rush') {
+      const nodes = [1, 2, 3, 4].map((w) => {
+        const done = w < curW;
+        const cur = w === curW;
+        const cls = ['traj-node', 'boss', done ? 'done' : cur ? 'current' : 'future'].join(' ');
+        return `<span class="${cls}" title="Boss Rush ${w}/4">B${w}</span>`;
+      });
+      return `
+        <div class="traj-strip">
+          <span class="traj-zone">RUSH</span>
+          <div class="traj-line">${nodes.join('')}</div>
+          <span class="traj-zone">APEX</span>
+        </div>
+      `;
+    }
     const windowStart = Math.max(1, curW <= 10 ? 1 : curW - 4);
     const windowEnd = curW <= 10 ? 10 : windowStart + 9;
     const nodes: string[] = [];
     for (let w = windowStart; w <= windowEnd; w++) {
-      const prof = getWaveBalanceProfile(w);
+      const prof = getWaveBalanceProfile(w, this.run.mode);
       const done = w < curW;
       const cur = w === curW;
       const cls = [
@@ -910,7 +992,7 @@ export class CircuitBayController {
       this.run.routeChoices && this.run.routeChoices.length >= 2
         ? this.run.routeChoices
         : ['asteroid_belt', 'drone_convoy'];
-    const waveProf = getWaveBalanceProfile(this.run.wave);
+    const waveProf = getWaveBalanceProfile(this.run.wave, this.run.mode);
     const isBossNext = waveProf.bossKind !== null;
     const freeReroll = this.isFreeRerollAvailable();
     const labCharges = this.run.overclockLabCharges || 0;
@@ -1020,7 +1102,7 @@ export class CircuitBayController {
             </div>
           </div>
 
-          <!-- SELECTED MODULE TELEMETRY & ROTATE / AUTO / LAB LV+1 / BOX / SELL -->
+          <!-- SELECTED MODULE TELEMETRY & UNDO / AUTO ALL / ROTATE / AUTO / LAB LV+1 / BOX / SELL -->
           <div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border-subtle);min-height:42px;display:flex;align-items:center;justify-content:space-between;gap:5px;">
             ${
               selDef
@@ -1046,8 +1128,12 @@ export class CircuitBayController {
               </div>
             `
                 : `
-              <div style="font-size:10px;color:var(--ink-muted);line-height:1.28;">
-                <strong>Drag or tap</strong> chips to wire live. Tap dark <strong>DRILL</strong> tiles to unlock extra slots! Identical chips <strong>FUSE → Lv.3</strong>.
+              <div style="flex:1;min-width:0;font-size:9.8px;color:var(--ink-muted);line-height:1.25;">
+                <strong>Drag or tap</strong> chips to wire live. Tap dark <strong>DRILL</strong> tiles to unlock extra slots!
+              </div>
+              <div style="display:flex;gap:3px;flex-shrink:0;">
+                <button class="hw-btn sm" id="cb-undo" ${this.undoStack.length === 0 ? 'disabled' : ''} title="Undo previous layout change">UNDO</button>
+                <button class="hw-btn sm" id="cb-auto-all" title="Auto-optimize all chip rotations for max live DPS">AUTO ALL</button>
               </div>
             `
             }
@@ -1094,13 +1180,16 @@ export class CircuitBayController {
           }
 
           <div class="hw-panel compact">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-              <div class="hw-kicker">FOUNDRY AVIONICS BENCH${this.tech?.benchDiscountPct ? ` (−${this.tech.benchDiscountPct}%)` : ''}</div>
-              <div style="display:flex;gap:4px;">
-                <button class="hw-btn sm" id="cb-reroll" ${!freeReroll && this.run.scrap < this.run.rerollCost ? 'disabled' : ''}>
-                  ${freeReroll ? 'REROLL (FREE)' : `REROLL (${this.run.rerollCost})`}
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;gap:4px;">
+              <div class="hw-kicker">FOUNDRY BENCH${this.tech?.benchDiscountPct ? ` (−${this.tech.benchDiscountPct}%)` : ''}</div>
+              <div style="display:flex;gap:3px;flex-shrink:0;">
+                <button class="hw-btn sm ${this.run.benchLocked ? 'primary' : ''}" id="cb-lock-bench" title="Freeze these 3 cards across next wave">
+                  ${this.run.benchLocked ? 'LOCKED ★' : 'LOCK'}
                 </button>
-                ${extraDraftAvailable ? `<button class="hw-btn sm primary" id="cb-ad-draft">+1 CHIP (AD)</button>` : ''}
+                <button class="hw-btn sm" id="cb-reroll" ${!freeReroll && this.run.scrap < this.run.rerollCost ? 'disabled' : ''}>
+                  ${freeReroll ? 'FREE ROLL' : `ROLL (${this.run.rerollCost})`}
+                </button>
+                ${extraDraftAvailable ? `<button class="hw-btn sm primary" id="cb-ad-draft">+1 AD</button>` : ''}
               </div>
             </div>
             <div class="draft-row" data-gen="${this.dealAnimGen}">
@@ -1194,6 +1283,27 @@ export class CircuitBayController {
       };
     }
 
+    const undoBtn = this.host.querySelector('#cb-undo') as HTMLButtonElement | null;
+    if (undoBtn) {
+      undoBtn.onclick = () => this.performUndo();
+    }
+
+    const autoAllBtn = this.host.querySelector('#cb-auto-all') as HTMLButtonElement | null;
+    if (autoAllBtn) {
+      autoAllBtn.onclick = () => this.autoOrientAll();
+    }
+
+    const lockBtn = this.host.querySelector('#cb-lock-bench') as HTMLButtonElement | null;
+    if (lockBtn) {
+      lockBtn.onclick = () => {
+        this.run.benchLocked = !this.run.benchLocked;
+        foleyAudio.playSwitchClick(this.run.benchLocked);
+        this.onRunChanged();
+        this.onToast(this.run.benchLocked ? 'Foundry Bench LOCKED — offers preserved after next wave!' : 'Foundry Bench unlocked.');
+        this.render(false);
+      };
+    }
+
     const dismissGuideBtn = this.host.querySelector('#cb-dismiss-guide') as HTMLButtonElement | null;
     if (dismissGuideBtn) {
       dismissGuideBtn.onclick = () => {
@@ -1269,6 +1379,7 @@ export class CircuitBayController {
     const rotBtn = this.host.querySelector('#cb-rotate') as HTMLButtonElement | null;
     if (rotBtn && selPlaced) {
       rotBtn.onclick = () => {
+        this.pushUndoSnapshot();
         selPlaced.rot = ((selPlaced.rot + 1) & 3) as Direction;
         this.lastSnappedCell = `${selPlaced.x},${selPlaced.y}`;
         this.spawnPinWeldSparks(selPlaced.x, selPlaced.y, 10, '#38BDF8');
@@ -1295,6 +1406,7 @@ export class CircuitBayController {
             return;
           }
         }
+        this.pushUndoSnapshot();
         this.run.placedChips = this.run.placedChips.filter((c) => c.uid !== selPlaced.uid);
         this.run.cargoChips.push(selPlaced.itemId);
         this.selectedCell = null;

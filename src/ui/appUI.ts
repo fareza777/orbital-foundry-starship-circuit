@@ -23,6 +23,9 @@ import {
   BOSS_RELICS,
   BOUNTIES_BY_ID,
   DAILY_REWARDS,
+  HULL_COATINGS,
+  HULL_COATINGS_BY_ID,
+  ORBITAL_DILEMMAS_BY_ID,
   ORBIT_ROUTES,
   SHIP_FRAMES,
   SHIPS_BY_ID,
@@ -32,9 +35,11 @@ import {
   getAscensionModifier,
   getDailyTelemetrySeed,
   getWaveBalanceProfile,
+  isCoatingUnlocked,
   mulberry32,
   rollDailyBounties,
 } from '../data/shipsAndModes';
+import { CircuitSimulator } from '../engine/circuitEngine';
 import { OrbitalCombatEngine, type CombatHudSnapshot, type CombatWaveResult } from '../engine/combatEngine';
 import { HangarShipPreviewGL, pbrRenderer } from '../engine/webglRenderer';
 import { foleyAudio } from '../services/audioEngine';
@@ -75,6 +80,7 @@ export class OrbitalFoundryApp {
   private combatEngine: OrbitalCombatEngine | null = null;
   private circuitBay: CircuitBayController | null = null;
   private hangarPreviewGL: HangarShipPreviewGL | null = null;
+  private hangarMiniRaf = 0;
 
   private lastDebrief: {
     outcome: 'victory' | 'defeat';
@@ -111,6 +117,8 @@ export class OrbitalFoundryApp {
       this.activeRun.freeRerollUsedWave = this.activeRun.freeRerollUsedWave ?? -1;
       this.activeRun.damageBySource = this.activeRun.damageBySource || {};
       this.activeRun.boostRingsPassed = this.activeRun.boostRingsPassed || 0;
+      this.activeRun.benchLocked = Boolean(this.activeRun.benchLocked);
+      this.activeRun.pendingDilemmaId = this.activeRun.pendingDilemmaId || null;
     }
     this.ensureDailyBounties();
     this.applyTheme(this.save.settings.theme);
@@ -225,6 +233,10 @@ export class OrbitalFoundryApp {
       this.hangarPreviewGL.destroy();
       this.hangarPreviewGL = null;
     }
+    if (this.hangarMiniRaf) {
+      cancelAnimationFrame(this.hangarMiniRaf);
+      this.hangarMiniRaf = 0;
+    }
   }
 
   private navigate(view: ViewName) {
@@ -317,26 +329,13 @@ export class OrbitalFoundryApp {
     const shdBarPct = Math.min(100, Math.round((effShield / 150) * 100));
     const spdBarPct = Math.min(100, Math.round((effSpdPct / 135) * 100));
 
+    const activeCoating = HULL_COATINGS_BY_ID[this.save.selectedCoatingId] || HULL_COATINGS[0];
     const branchCounts = {
       propulsion: TECH_TREE.filter((n) => n.branch === 'propulsion' && unlockedTech.has(n.id)).length,
       avionics: TECH_TREE.filter((n) => n.branch === 'avionics' && unlockedTech.has(n.id)).length,
       logistics: TECH_TREE.filter((n) => n.branch === 'logistics' && unlockedTech.has(n.id)).length,
     };
     const branchNodes = TECH_TREE.filter((n) => n.branch === this.selectedTechBranch);
-
-    const miniGridHtml = ship.layout
-      .map((s) => {
-        const cls =
-          s.kind === 'blocked'
-            ? 'mg-cell blk'
-            : s.kind === 'reactor_bay'
-              ? 'mg-cell core'
-              : s.kind === 'weapon_hardpoint'
-                ? 'mg-cell pod'
-                : 'mg-cell';
-        return `<span class="${cls}"></span>`;
-      })
-      .join('');
 
     this.screenEl.innerHTML = `
       <div class="hangar-bg"></div>
@@ -376,7 +375,7 @@ export class OrbitalFoundryApp {
                     <div class="hw-kicker">${ship.designation}</div>
                     <h2 class="hw-title" style="font-size:15.5px;margin:1px 0 3px;">${ship.name}</h2>
                   </div>
-                  <div class="hangar-mini-grid" title="Internal 5x5 Circuit Layout (Amber=CORE +25%, Orange=POD +35%)">${miniGridHtml}</div>
+                  <canvas id="hangar-mini-cv" class="hangar-mini-cv" width="48" height="48" title="Live Starter Circuit Pulse Preview"></canvas>
                 </div>
                 <p class="justified-copy" style="font-size:10.5px;margin-bottom:5px;">${ship.description}</p>
                 <div class="hangar-stat-bars">
@@ -400,6 +399,20 @@ export class OrbitalFoundryApp {
             </div>
             <div style="font-size:10px;padding:4px 6px;border-radius:5px;background:var(--bg-recess);color:var(--ink-secondary);margin-bottom:5px;">
               <strong>${ship.passiveTitle}:</strong> ${ship.passiveDesc}
+            </div>
+            <!-- 5 EARNED AEROSPACE HULL COATINGS (LIVE WEBGL2 PBR LIVERY) -->
+            <div class="coating-strip">
+              <span style="font-family:var(--font-mono);font-size:8.5px;font-weight:800;opacity:0.75;margin-right:2px;">COAT:</span>
+              ${HULL_COATINGS.map((c) => {
+                const isOwn = isCoatingUnlocked(c, this.save);
+                const isAct = activeCoating.id === c.id;
+                return `
+                  <button class="coating-swatch ${isAct ? 'active' : ''} ${!isOwn ? 'locked' : ''}" data-coating="${c.id}" title="${c.name} (${isOwn ? 'Unlocked' : c.unlockHint})">
+                    <span class="coating-dot" style="background:${c.swatch};"></span>
+                    <span>${c.name.split(' ')[0]}</span>
+                  </button>
+                `;
+              }).join('')}
             </div>
             <div class="ship-selector-strip">
               ${SHIP_FRAMES.map((s) => {
@@ -452,10 +465,11 @@ export class OrbitalFoundryApp {
               LAUNCH ORBITAL SORTIE ▶
             </button>
 
-            <div class="mode-row">
+            <div class="mode-row mode-row-4">
               <button class="hw-btn sm" id="btn-launch-daily" title="Seed ${dailySeed.dateCode}">DAILY SEED</button>
               <button class="hw-btn sm" id="btn-launch-endless" ${!unlocked ? 'disabled' : ''}>ENDLESS</button>
-              <button class="hw-btn sm" id="btn-remove-ads-shortcut">${this.save.removeAdsOwned ? 'PRO ✓' : 'NO ADS $4.99'}</button>
+              <button class="hw-btn sm" id="btn-launch-rush" ${!unlocked ? 'disabled' : ''} title="4 Colossal Bosses back-to-back with 180 starting Scrap">BOSS RUSH</button>
+              <button class="hw-btn sm" id="btn-remove-ads-shortcut">${this.save.removeAdsOwned ? 'PRO ✓' : 'NO ADS'}</button>
             </div>
           </div>
 
@@ -546,11 +560,94 @@ export class OrbitalFoundryApp {
       </div>
     `;
 
-    // Boot live interactive WebGL2 PBR ship showcase!
+    // Boot live interactive WebGL2 PBR ship showcase with active Hull Coating!
     const glPrevCv = this.screenEl.querySelector('#hangar-gl-ship') as HTMLCanvasElement | null;
     if (glPrevCv) {
-      this.hangarPreviewGL = new HangarShipPreviewGL(glPrevCv, ship.spriteKey, this.save.settings.theme === 'dark');
+      this.hangarPreviewGL = new HangarShipPreviewGL(
+        glPrevCv,
+        ship.spriteKey,
+        this.save.settings.theme === 'dark',
+        activeCoating.tint
+      );
     }
+
+    // Boot LIVE animated 5x5 pulse schematic right inside Hangar!
+    const miniCv = this.screenEl.querySelector('#hangar-mini-cv') as HTMLCanvasElement | null;
+    if (miniCv) {
+      const starterPlaced: PlacedChip[] = ship.starterLoadout.map((s, i) => ({
+        uid: `hm_${i}`,
+        itemId: s.itemId,
+        x: s.x,
+        y: s.y,
+        rot: s.rot,
+        level: 1,
+        storedCharge: 0,
+        heatLoad: 0,
+        lastPulseAt: 0,
+        pulseCount: 0,
+      }));
+      const miniSim = new CircuitSimulator(ship.id, starterPlaced, [], 0);
+      let lastT = performance.now();
+      let sec = 0;
+      const tickMini = (ts: number) => {
+        const dt = Math.min(0.05, Math.max(0.001, (ts - lastT) / 1000));
+        lastT = ts;
+        sec += dt;
+        miniSim.step(dt, sec, true);
+        const ctx = miniCv.getContext('2d');
+        if (ctx) {
+          const w = miniCv.width;
+          const h = miniCv.height;
+          ctx.clearRect(0, 0, w, h);
+          ctx.fillStyle = '#0a1424';
+          ctx.fillRect(0, 0, w, h);
+          const cell = (w - 6) / 5;
+          const ox = 3;
+          const oy = 3;
+          for (const sl of ship.layout) {
+            if (sl.kind === 'blocked') continue;
+            ctx.fillStyle =
+              sl.kind === 'reactor_bay'
+                ? '#f59e0b'
+                : sl.kind === 'weapon_hardpoint'
+                  ? '#ea580c'
+                  : miniSim.getChipAt(sl.x, sl.y)
+                    ? '#2563eb'
+                    : 'rgba(148,197,255,0.22)';
+            ctx.fillRect(ox + sl.x * cell + 1, oy + sl.y * cell + 1, cell - 2, cell - 2);
+          }
+          for (const p of miniSim.pulses) {
+            const px = ox + (p.fromX + (p.toX - p.fromX) * p.progress + 0.5) * cell;
+            const py = oy + (p.fromY + (p.toY - p.fromY) * p.progress + 0.5) * cell;
+            ctx.fillStyle = '#fef08a';
+            ctx.beginPath();
+            ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        this.hangarMiniRaf = requestAnimationFrame(tickMini);
+      };
+      this.hangarMiniRaf = requestAnimationFrame(tickMini);
+    }
+
+    this.screenEl.querySelectorAll<HTMLElement>('[data-coating]').forEach((b) => {
+      b.onclick = () => {
+        const cid = b.dataset.coating!;
+        const c = HULL_COATINGS_BY_ID[cid];
+        if (!c) return;
+        if (!isCoatingUnlocked(c, this.save)) {
+          foleyAudio.playSwitchClick(false);
+          this.showToast(`${c.name} Coating unlocks via milestone: ${c.unlockHint}!`);
+          return;
+        }
+        this.save.selectedCoatingId = cid;
+        foleyAudio.playChipSnap();
+        nativeBridge.haptic('light');
+        persistSave(this.save);
+        this.hangarPreviewGL?.setTint(c.tint);
+        this.renderHangar();
+      };
+    });
 
     this.screenEl.querySelectorAll<HTMLElement>('[data-ship]').forEach((b) => {
       b.onclick = () => {
@@ -611,6 +708,10 @@ export class OrbitalFoundryApp {
     };
     (this.screenEl.querySelector('#btn-launch-endless') as HTMLButtonElement).onclick = () => {
       this.startNewRun('endless_orbit', this.save.selectedShipId, this.save.selectedAscension, (Date.now() & 0xffffffff) >>> 0);
+    };
+    (this.screenEl.querySelector('#btn-launch-rush') as HTMLButtonElement).onclick = () => {
+      this.showToast('BOSS RUSH: 180 Scrap loaded — wire your super-circuit before Boss 1!');
+      this.startNewRun('boss_rush', this.save.selectedShipId, this.save.selectedAscension, (Date.now() & 0xffffffff) >>> 0);
     };
     (this.screenEl.querySelector('#btn-remove-ads-shortcut') as HTMLButtonElement).onclick = () => {
       foleyAudio.playSwitchClick(false);
@@ -825,10 +926,11 @@ export class OrbitalFoundryApp {
     }));
     this.recordDiscovered(placedChips.map((c) => c.itemId));
 
+    const isBossRush = mode === 'boss_rush';
     const tech = computeTechBonuses(this.save);
     const maxHull = ship.baseHull + tech.maxHullBonus;
     const maxShield = ship.baseShield + tech.maxShieldBonus;
-    const draft = this.generateDraftOffers(seed, 1, false, placedChips, 0);
+    const draft = this.generateDraftOffers(seed, isBossRush ? 6 : 1, isBossRush, placedChips, 0);
     this.recordDiscovered(draft.offers);
     const routeChoices = this.rollRouteChoices(seed, 2, 1.0);
 
@@ -838,15 +940,15 @@ export class OrbitalFoundryApp {
       ascension,
       seed,
       wave: 1,
-      maxWaves: mode === 'endless_orbit' ? 999 : 10,
-      scrap: 42 + tech.startingScrapBonus,
+      maxWaves: isBossRush ? 4 : mode === 'endless_orbit' ? 999 : 10,
+      scrap: (isBossRush ? 180 : 42) + tech.startingScrapBonus,
       solarCells: 0,
       hull: maxHull,
       maxHull,
       shield: maxShield,
       maxShield,
       placedChips,
-      cargoChips: ['lg_17'],
+      cargoChips: isBossRush ? ['lg_17', 'lg_21', 'wp_25', 'cp_02'] : ['lg_17'],
       relicIds: [],
       bossRelicIds: [],
       pendingBossRelicDraft: false,
@@ -854,8 +956,8 @@ export class OrbitalFoundryApp {
       routeChoices,
       routeHistory: [],
       unlockedSlots: [],
-      freeSocketDrills: tech.freeSocketDrills,
-      overclockLabCharges: 0,
+      freeSocketDrills: tech.freeSocketDrills + (isBossRush ? 1 : 0),
+      overclockLabCharges: isBossRush ? 1 : 0,
       pityCounter: draft.nextPity,
       freeRerollUsedWave: -1,
       shieldRebootUsed: false,
@@ -869,6 +971,8 @@ export class OrbitalFoundryApp {
       megaDischarges: 0,
       rerollCost: 10,
       draftOffers: draft.offers,
+      benchLocked: false,
+      pendingDilemmaId: null,
     };
 
     this.save.stats.runsStarted++;
@@ -876,7 +980,8 @@ export class OrbitalFoundryApp {
     saveActiveRun(this.activeRun);
     foleyAudio.playSwitchClick(true);
     nativeBridge.haptic('medium');
-    this.navigateWithHatch('combat');
+    // Boss Rush enters Circuit Bay first so players can wire their 180 Scrap super-build before Boss 1!
+    this.navigateWithHatch(isBossRush ? 'circuit' : 'combat');
   }
 
   private renderCombat() {
@@ -1054,6 +1159,7 @@ export class OrbitalFoundryApp {
 
     const onWaveFinish = (res: CombatWaveResult) => this.handleWaveFinish(res);
 
+    const activeCoating = HULL_COATINGS_BY_ID[this.save.selectedCoatingId] || HULL_COATINGS[0];
     this.combatEngine = new OrbitalCombatEngine({
       bgCanvas,
       glCanvas,
@@ -1064,6 +1170,9 @@ export class OrbitalFoundryApp {
       reducedFlash: this.save.settings.reducedFlash,
       hangarUpgrades: this.save.hangarUpgrades,
       techBonuses: computeTechBonuses(this.save),
+      touchSensitivity: this.save.settings.touchSensitivity ?? 1.15,
+      thumbOffset: this.save.settings.thumbOffset ?? true,
+      hullTint: activeCoating.tint,
       onHudUpdate,
       onWaveFinish,
     });
@@ -1131,7 +1240,7 @@ export class OrbitalFoundryApp {
 
     if (res.outcome === 'wave_cleared') {
       const tech = computeTechBonuses(this.save);
-      const waveProf = getWaveBalanceProfile(run.wave);
+      const waveProf = getWaveBalanceProfile(run.wave, run.mode);
       const defeatedBossThisWave = res.bossesDefeated > 0;
       const chosenRoute = ORBIT_ROUTES[run.selectedRoute || 'standard'];
       const prevRouteBoost = chosenRoute?.rareDraftBoost || false;
@@ -1149,7 +1258,6 @@ export class OrbitalFoundryApp {
       }
 
       run.routeHistory = [...(run.routeHistory || []), run.selectedRoute || 'standard'];
-      // Apply Salvage Depot / Overclock Lab & Mini-Boss progression rewards cleanly!
       if (chosenRoute?.instantBonusScrap) {
         run.scrap += chosenRoute.instantBonusScrap;
       }
@@ -1158,30 +1266,42 @@ export class OrbitalFoundryApp {
         run.freeSocketDrills = (run.freeSocketDrills || 0) + 1;
       }
       if (defeatedBossThisWave && waveProf.isMiniBoss) {
-        // Mini-Bosses grant a free Overclock Lab LV+1 charge + bonus scrap!
         run.overclockLabCharges = (run.overclockLabCharges || 0) + 1;
       }
 
       run.wave++;
-      const healPct = tech.interWaveHealPct + (chosenRoute?.instantHullHealPct || 0);
+      const healPct = tech.interWaveHealPct + (chosenRoute?.instantHullHealPct || 0) + (run.mode === 'boss_rush' ? 20 : 0);
       run.hull = Math.min(run.maxHull, run.hull + Math.round(run.maxHull * (healPct / 100)));
       run.shield = run.maxShield;
       run.rerollCost = 10 + run.wave * 2;
-      const draft = this.generateDraftOffers(
-        run.seed,
-        run.wave,
-        prevRouteBoost || defeatedBossThisWave,
-        run.placedChips,
-        run.pityCounter || 0
-      );
-      run.draftOffers = draft.offers;
-      run.pityCounter = draft.nextPity;
+
+      // Honor Foundry Bench LOCK!
+      if (!run.benchLocked) {
+        const draft = this.generateDraftOffers(
+          run.seed,
+          run.mode === 'boss_rush' ? run.wave + 5 : run.wave,
+          prevRouteBoost || defeatedBossThisWave || run.mode === 'boss_rush',
+          run.placedChips,
+          run.pityCounter || 0
+        );
+        run.draftOffers = draft.offers;
+        run.pityCounter = draft.nextPity;
+        this.recordDiscovered(run.draftOffers);
+      } else {
+        run.benchLocked = false;
+      }
+
       run.routeChoices = this.rollRouteChoices(run.seed, run.wave, run.hull / Math.max(1, run.maxHull));
       run.selectedRoute = run.routeChoices[0];
       if (defeatedBossThisWave && !waveProf.isMiniBoss) {
         run.pendingBossRelicDraft = true;
       }
-      this.recordDiscovered(run.draftOffers);
+      // Mid-Run Orbital Telemetry Dilemmas right before Wave 5 Boss, Wave 10 Boss, or Boss Rush Wave 3!
+      if ((run.mode !== 'boss_rush' && run.wave === 5) || (run.mode === 'boss_rush' && run.wave === 3)) {
+        run.pendingDilemmaId = 'dil_derelict_probe';
+      } else if (run.mode !== 'boss_rush' && run.wave === 10) {
+        run.pendingDilemmaId = 'dil_relay_vault';
+      }
 
       persistSave(this.save);
       saveActiveRun(run);
@@ -1350,10 +1470,65 @@ export class OrbitalFoundryApp {
       onToast: (m) => this.showToast(m),
     });
 
-    // If a Station-Core Boss was just shattered, present the Free Boss Telemetry Relic Draft Modal!
+    // Present Boss Telemetry Relic Draft OR Mid-Run Orbital Dilemma Modal cleanly!
     if (run.pendingBossRelicDraft) {
       this.openBossRelicModal(run);
+    } else if (run.pendingDilemmaId) {
+      this.openDilemmaModal(run);
     }
+  }
+
+  private openDilemmaModal(run: ActiveRunState) {
+    const dil = run.pendingDilemmaId ? ORBITAL_DILEMMAS_BY_ID[run.pendingDilemmaId] : null;
+    if (!dil) {
+      run.pendingDilemmaId = null;
+      return;
+    }
+    const backdrop = document.createElement('div');
+    backdrop.className = 'f7-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="f7-modal-card hw-panel">
+        <div class="hw-kicker">${dil.code} // ORBITAL TELEMETRY DILEMMA</div>
+        <h3 class="hw-title" style="margin:4px 0 6px;color:var(--accent-cobalt);">${dil.title}</h3>
+        <p class="justified-copy" style="font-size:11.5px;margin-bottom:10px;">${dil.narrative}</p>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          ${dil.choices
+            .map(
+              (ch) => `
+            <button class="hw-btn" data-dil-pick="${ch.id}" style="min-height:58px;flex-direction:column;align-items:flex-start;text-align:left;padding:7px 10px;gap:2px;text-transform:none;letter-spacing:0;">
+              <div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <strong style="font-family:var(--font-display);font-size:12px;color:var(--accent-orange);">${ch.label}</strong>
+                <span class="tag-pill" style="background:#0f172a;color:#fde047;font-size:8px;">${ch.tag}</span>
+              </div>
+              <div style="font-size:10px;font-weight:400;color:var(--ink-secondary);line-height:1.22;">${ch.description}</div>
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    backdrop.querySelectorAll<HTMLButtonElement>('[data-dil-pick]').forEach((btn) => {
+      btn.onclick = () => {
+        const pick = dil.choices.find((c) => c.id === btn.dataset.dilPick);
+        if (!pick) return;
+        if (pick.scrapDelta) run.scrap = Math.max(0, run.scrap + pick.scrapDelta);
+        if (pick.hullPctDelta) {
+          run.hull = Math.max(15, Math.min(run.maxHull, run.hull + Math.round((run.maxHull * pick.hullPctDelta) / 100)));
+        }
+        if (pick.grantLabCharge) run.overclockLabCharges = (run.overclockLabCharges || 0) + pick.grantLabCharge;
+        if (pick.grantSocketDrill) run.freeSocketDrills = (run.freeSocketDrills || 0) + pick.grantSocketDrill;
+        run.pendingDilemmaId = null;
+        foleyAudio.playFusionLock();
+        nativeBridge.haptic('heavy');
+        saveActiveRun(run);
+        backdrop.remove();
+        this.showToast(`Protocol Executed: ${pick.label} (${pick.tag})!`);
+        this.circuitBay?.refresh(false);
+      };
+    });
   }
 
   private openBossRelicModal(run: ActiveRunState) {
@@ -1405,6 +1580,9 @@ export class OrbitalFoundryApp {
         backdrop.remove();
         this.showToast(`Boss Relic installed: ${choices.find((c) => c.id === rid)?.name}!`);
         this.circuitBay?.refresh();
+        if (run.pendingDilemmaId) {
+          this.openDilemmaModal(run);
+        }
       };
     });
   }
@@ -1730,6 +1908,28 @@ export class OrbitalFoundryApp {
           </div>
 
           <div class="hw-panel compact">
+            <div class="hw-kicker" style="margin-bottom:4px;">MOBILE FLIGHT ERGONOMICS</div>
+            <div class="setting-row">
+              <div>
+                <div style="font-size:13px;font-weight:800;">Thumb Lift Offset (+28px)</div>
+                <div style="font-size:11px;color:var(--ink-muted);">Keeps ship hitbox visible above your thumb</div>
+              </div>
+              <button class="hw-rocker ${s.thumbOffset !== false ? 'is-on' : ''}" id="tog-thumb" aria-label="Toggle Thumb Lift Offset"></button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div style="font-size:13px;font-weight:800;">Touch Sensitivity</div>
+                <div style="font-size:11px;color:var(--ink-muted);">Flight steering drag responsiveness</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:5px;">
+                <button class="hw-btn sm" id="sens-dec">−</button>
+                <span style="font-family:var(--font-mono);font-size:11px;font-weight:800;min-width:34px;text-align:center;">${(s.touchSensitivity ?? 1.15).toFixed(2)}×</span>
+                <button class="hw-btn sm" id="sens-inc">+</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hw-panel compact">
             <div class="hw-kicker" style="margin-bottom:4px;">AEROSPACE FOLEY AUDIO (ZERO MUSIC)</div>
             <div class="setting-row">
               <div>
@@ -1788,6 +1988,24 @@ export class OrbitalFoundryApp {
     };
     (this.screenEl.querySelector('#tog-flash') as HTMLButtonElement).onclick = () => {
       this.save.settings.reducedFlash = !this.save.settings.reducedFlash;
+      foleyAudio.playSwitchClick(false);
+      persistSave(this.save);
+      this.renderSettings();
+    };
+    (this.screenEl.querySelector('#tog-thumb') as HTMLButtonElement).onclick = () => {
+      this.save.settings.thumbOffset = !(this.save.settings.thumbOffset ?? true);
+      foleyAudio.playSwitchClick(this.save.settings.thumbOffset);
+      persistSave(this.save);
+      this.renderSettings();
+    };
+    (this.screenEl.querySelector('#sens-dec') as HTMLButtonElement).onclick = () => {
+      this.save.settings.touchSensitivity = Math.max(0.8, Number(((this.save.settings.touchSensitivity ?? 1.15) - 0.1).toFixed(2)));
+      foleyAudio.playSwitchClick(false);
+      persistSave(this.save);
+      this.renderSettings();
+    };
+    (this.screenEl.querySelector('#sens-inc') as HTMLButtonElement).onclick = () => {
+      this.save.settings.touchSensitivity = Math.min(1.6, Number(((this.save.settings.touchSensitivity ?? 1.15) + 0.1).toFixed(2)));
       foleyAudio.playSwitchClick(false);
       persistSave(this.save);
       this.renderSettings();

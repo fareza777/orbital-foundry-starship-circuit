@@ -110,6 +110,7 @@ interface Projectile {
   isMega: boolean;
   isCryo: boolean;
   isCrit?: boolean;
+  grazed?: boolean;
   sourceTag?: string;
   style: 'rail' | 'solar' | 'flak' | 'plasma' | 'arc' | 'enemy_bolt' | 'enemy_mine';
   life: number;
@@ -444,7 +445,12 @@ export class OrbitalCombatEngine {
   private parallaxProps: ParallaxMegastructure[] = [];
   private boostRings: BoostRing[] = [];
   private overclockBeacons: OverclockBeacon[] = [];
+  private dashGhosts: Array<{ x: number; y: number; rot: number; roll: number; ttl: number; maxTtl: number }> = [];
+  private dashGhostCd = 0;
   private arenaEventTimer = 11;
+  private touchSensitivity = 1.15;
+  private thumbOffset = true;
+  private hullTint: [number, number, number] = [1, 1, 1];
 
   // Telemetry counters
   private scrapEarned = 0;
@@ -476,6 +482,9 @@ export class OrbitalCombatEngine {
     reducedFlash: boolean;
     hangarUpgrades: { hullPlating: number; reactorOutput: number; scrapMagnet: number };
     techBonuses?: TechBonuses;
+    touchSensitivity?: number;
+    thumbOffset?: boolean;
+    hullTint?: [number, number, number];
     onHudUpdate: (snap: CombatHudSnapshot) => void;
     onWaveFinish: (res: CombatWaveResult) => void;
   }) {
@@ -488,11 +497,14 @@ export class OrbitalCombatEngine {
     this.run = opts.run;
     this.theme = opts.theme;
     this.reducedFlash = opts.reducedFlash;
+    this.touchSensitivity = opts.touchSensitivity ?? 1.15;
+    this.thumbOffset = opts.thumbOffset ?? true;
+    this.hullTint = opts.hullTint ?? [1, 1, 1];
     this.onHudUpdate = opts.onHudUpdate;
     this.onWaveFinish = opts.onWaveFinish;
 
-    this.balance = getWaveBalanceProfile(opts.run.wave);
-    this.biome = getBiomeForWave(opts.run.wave);
+    this.balance = getWaveBalanceProfile(opts.run.wave, opts.run.mode);
+    this.biome = getBiomeForWave(opts.run.mode === 'boss_rush' ? opts.run.wave * 3 : opts.run.wave);
     this.rng = mulberry32((opts.run.seed ^ (opts.run.wave * 2654435761)) >>> 0);
     this.circuit = new CircuitSimulator(
       opts.run.shipId,
@@ -749,6 +761,14 @@ export class OrbitalCombatEngine {
     this.pointerId = e.pointerId;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    // Ergonomic Thumb Lift Offset on touchscreens so finger never covers spacecraft hitbox!
+    if (this.thumbOffset && e.pointerType === 'touch' && this.phase === 'active') {
+      const rect = this.fxCanvas.getBoundingClientRect();
+      const ty = e.clientY - rect.top;
+      if (Math.abs(ty - this.py) < 26) {
+        this.py = Math.max(88, this.py - 28);
+      }
+    }
   }
 
   private handlePointerMove(e: PointerEvent) {
@@ -757,9 +777,10 @@ export class OrbitalCombatEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.px = Math.max(28, Math.min(this.width - 28, this.px + dx * 1.18));
+    const sens = this.touchSensitivity * (this.dashTimer > 0 ? 1.3 : 1.0);
+    this.px = Math.max(28, Math.min(this.width - 28, this.px + dx * sens));
     if (this.phase !== 'launch_intro') {
-      this.py = Math.max(88, Math.min(this.height - 68, this.py + dy * 1.18));
+      this.py = Math.max(88, Math.min(this.height - 68, this.py + dy * sens));
     }
     this.pvx = dx * 28;
     this.pvy = dy * 28;
@@ -998,7 +1019,25 @@ export class OrbitalCombatEngine {
 
     // ACTIVE COMBAT LOOP
     this.waveElapsed += dt;
-    if (this.dashTimer > 0) this.dashTimer = Math.max(0, this.dashTimer - dt);
+    if (this.dashTimer > 0) {
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
+      this.dashGhostCd -= dt;
+      if (this.dashGhostCd <= 0 && this.dashGhosts.length < 6) {
+        this.dashGhostCd = 0.065;
+        this.dashGhosts.push({
+          x: this.px,
+          y: this.py,
+          rot: this.bankAngle,
+          roll: this.bankRoll,
+          ttl: 0.24,
+          maxTtl: 0.24,
+        });
+      }
+    }
+    for (let i = this.dashGhosts.length - 1; i >= 0; i--) {
+      this.dashGhosts[i].ttl -= dt;
+      if (this.dashGhosts[i].ttl <= 0) this.dashGhosts.splice(i, 1);
+    }
     if (this.overclockBoostTimer > 0) this.overclockBoostTimer = Math.max(0, this.overclockBoostTimer - dt);
     if (this.killChainTimer > 0) {
       this.killChainTimer -= dt;
@@ -2046,16 +2085,35 @@ export class OrbitalCombatEngine {
           e.shutterOpen = (e.phaseTimer % 8.0) < 5.2;
         }
 
-        // Sync destructible radial defense pylons
+        // Sync destructible radial defense pylons (plus wreckage smoke from destroyed sockets!)
         let activePylons = 0;
         if (e.pylons) {
           for (const py of e.pylons) {
-            if (!py.active) continue;
-            activePylons++;
-            if (py.flash > 0) py.flash = Math.max(0, py.flash - dt * 6);
             const a = e.rot + py.angleOffset;
             py.x = e.x + Math.cos(a) * py.orbitDist;
             py.y = e.y + Math.sin(a) * (e.kind === 'boss_aegis_carrier' ? py.orbitDist * 0.45 : py.orbitDist);
+            if (!py.active) {
+              if (Math.random() < dt * 9 && this.particles.length < 245) {
+                this.particles.push({
+                  x: py.x + (Math.random() - 0.5) * 8,
+                  y: py.y + (Math.random() - 0.5) * 8,
+                  vx: (Math.random() - 0.5) * 20,
+                  vy: -24 - Math.random() * 20,
+                  size: 6 + Math.random() * 5,
+                  vfxCol: -1,
+                  vfxRow: -1,
+                  rot: Math.random() * 6,
+                  spin: 4,
+                  life: 0.4,
+                  maxLife: 0.4,
+                  additive: false,
+                  color: Math.random() < 0.35 ? '#F97316' : 'rgba(100,116,139,0.68)',
+                });
+              }
+              continue;
+            }
+            activePylons++;
+            if (py.flash > 0) py.flash = Math.max(0, py.flash - dt * 6);
           }
         }
 
@@ -2327,7 +2385,8 @@ export class OrbitalCombatEngine {
         timer: 0,
         duration: 1.42,
         nextPopAt: 0.04,
-        isFinalCampaign: this.run.mode === 'orbit_campaign' && this.run.wave >= this.run.maxWaves,
+        isFinalCampaign:
+          (this.run.mode === 'orbit_campaign' || this.run.mode === 'boss_rush') && this.run.wave >= this.run.maxWaves,
       };
       this.phase = 'boss_detonate';
       this.showAlert('STATION REACTOR CRITICAL // DETONATING!', 1.5);
@@ -2564,9 +2623,39 @@ export class OrbitalCombatEngine {
           }
         }
       } else {
-        if (Math.hypot(p.x - this.px, p.y - this.py) <= 13 + p.radius) {
+        const distP = Math.hypot(p.x - this.px, p.y - this.py);
+        if (distP <= 13 + p.radius) {
           p.active = false;
           this.applyPlayerDamage(p.damage, Math.atan2(p.y - this.py, p.x - this.px));
+        } else if (!p.grazed && distP <= 32 + p.radius && this.phase === 'active') {
+          // NEAR-MISS GRAZE MECHANIC: Rewards skilled tight dodging with +4.5% SURGE + +1 Shield + magnetic sparks!
+          p.grazed = true;
+          this.surgeCharge = Math.min(this.surgeRequired, this.surgeCharge + 1);
+          this.shield = Math.min(this.maxShield, this.shield + 1);
+          foleyAudio.playGrazeCrack();
+          const gx = (this.px + p.x) * 0.5;
+          const gy = (this.py + p.y) * 0.5;
+          for (let s = 0; s < 4 && this.particles.length < 250; s++) {
+            const ang = Math.atan2(gy - this.py, gx - this.px) + (Math.random() - 0.5) * 1.4;
+            this.particles.push({
+              x: gx,
+              y: gy,
+              vx: Math.cos(ang) * (70 + Math.random() * 60),
+              vy: Math.sin(ang) * (70 + Math.random() * 60),
+              size: 4 + Math.random() * 3,
+              vfxCol: -1,
+              vfxRow: -1,
+              rot: ang,
+              spin: 8,
+              life: 0.22,
+              maxLife: 0.22,
+              additive: true,
+              color: '#7DD3FC',
+            });
+          }
+          if (this.ticks.length < 30) {
+            this.ticks.push({ x: gx, y: gy - 10, text: 'GRAZE +4%', color: '#7DD3FC', big: false, life: 0.45, maxLife: 0.45 });
+          }
         }
       }
     }
@@ -2993,6 +3082,18 @@ export class OrbitalCombatEngine {
       });
     }
 
+    // CRYO-DASH HOLOGRAPHIC MOTION AFTERIMAGES
+    for (const gh of this.dashGhosts) {
+      const a = Math.max(0, gh.ttl / gh.maxTtl);
+      drawSpr(ship.spriteKey, gh.x, gh.y, 78, 78, gh.rot, {
+        bankRoll: gh.roll,
+        alpha: a * 0.46,
+        tintR: 0.35,
+        tintG: 0.92,
+        tintB: 1.4,
+      });
+    }
+
     const heatNorm = this.circuit.heatLevel / 100;
     const invulnAlpha = this.invulnTimer > 0 ? 0.65 + 0.35 * Math.sin(this.simTime * 28) : 1.0;
     drawSpr(ship.spriteKey, this.px, this.py, 78, 78, this.bankAngle, {
@@ -3000,6 +3101,9 @@ export class OrbitalCombatEngine {
       flash: this.playerFlash,
       heatGlow: this.circuit.inRedline ? 0.65 + 0.25 * Math.sin(this.simTime * 14) : heatNorm > 0.5 ? (heatNorm - 0.5) * 1.1 : 0,
       alpha: invulnAlpha,
+      tintR: this.hullTint[0],
+      tintG: this.hullTint[1],
+      tintB: this.hullTint[2],
     });
 
     // 3. TOP VFX LAYER (Volumetric Thrusters, Shockwaves, Meteor Lanes, Chevrons, Beams, Projectiles)
@@ -3304,6 +3408,16 @@ export class OrbitalCombatEngine {
           fx.moveTo(-len, 0);
           fx.lineTo(6, 0);
           fx.stroke();
+          // Hyper-velocity Mach shock-cones trailing along the railgun wake!
+          fx.strokeStyle = p.isMega ? 'rgba(253, 224, 71, 0.72)' : 'rgba(186, 230, 253, 0.58)';
+          fx.lineWidth = 1.3;
+          for (const mx of [-8, -19]) {
+            fx.beginPath();
+            fx.moveTo(mx - 5, -5.5);
+            fx.lineTo(mx, 0);
+            fx.lineTo(mx - 5, 5.5);
+            fx.stroke();
+          }
         } else if (p.style === 'plasma') {
           fx.fillStyle = p.isCryo ? '#22D3EE' : '#F97316';
           fx.beginPath();
